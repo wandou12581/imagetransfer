@@ -1,0 +1,168 @@
+package com.imagerelay;
+
+import com.imagerelay.net.MediaPayloads;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.file.Path;
+
+/**
+ * 图片传输（Image Transfer）：一个 jar 同时包含服务端与客户端。
+ *
+ * <ul>
+ *   <li>服务端：内容寻址的媒体托管（{@code image_transfer:media_*}）+ 旧的 ChatImage 兼容中转；</li>
+ *   <li>客户端：借 ChatImage 渲染、磁盘缓存、发送前改写（见 {@code com.imagecache}）。</li>
+ * </ul>
+ */
+public class ImageRelay implements ModInitializer {
+
+    public static final Logger LOGGER = LoggerFactory.getLogger("image-transfer");
+    public static final String MOD_ID = "image_transfer";
+
+    public static RelayConfig CONFIG;
+    /** 旧的 ChatImage 兼容中转；装了 chatimage 服务端或主动关闭时为 null。 */
+    public static RelayStore STORE;
+    public static MediaStore MEDIA;
+    static TransferManager TRANSFERS;
+
+    private static Path configPath;
+
+    @Override
+    public void onInitialize() {
+        Path gameDir = FabricLoader.getInstance().getGameDir();
+        Path configDir = FabricLoader.getInstance().getConfigDir().resolve("imagetransfer");
+        try {
+            java.nio.file.Files.createDirectories(configDir);
+        } catch (java.io.IOException e) {
+            LOGGER.warn("[ImageTransfer] 配置目录创建失败: {}", e.getMessage());
+        }
+        configPath = configDir.resolve("server.conf");
+        Path legacyConfig = FabricLoader.getInstance().getConfigDir().resolve("imagerelay.conf");
+        migrateConfig(legacyConfig, configPath);
+        CONFIG = RelayConfig.load(configPath);
+
+        // 旧目录迁移（小写统一布局）
+        Paths.migrateIfNeeded(gameDir.resolve("image-relay"), Paths.relay(gameDir));
+        Paths.migrateIfNeeded(gameDir.resolve("image-relay-media"), Paths.media(gameDir));
+
+        // ---- 媒体托管（自家协议，和 chatimage:* 不冲突，始终启用）----
+        MEDIA = new MediaStore(CONFIG, gameDir);
+        MediaPayloads.registerCodecs();
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadStart.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> MEDIA.onStart(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadChunk.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> MEDIA.onChunk(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadFinish.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> MEDIA.onFinish(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.Fetch.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> MEDIA.onFetch(player, payload));
+        });
+
+        // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
+        boolean legacy = CONFIG.enabled;
+        if (FabricLoader.getInstance().isModLoaded("chatimage")) {
+            LOGGER.warn("[ImageTransfer] 检测到 chatimage 服务端，旧版兼容中转停用（媒体托管不受影响）。");
+            legacy = false;
+        }
+        if (legacy) {
+            STORE = new RelayStore(CONFIG, gameDir);
+            TRANSFERS = new TransferManager(CONFIG);
+            PayloadTypeRegistry.playC2S().register(Payloads.FileChunk.TYPE, Payloads.FileChunk.CODEC);
+            PayloadTypeRegistry.playC2S().register(Payloads.FileChunkLegacy.TYPE, Payloads.FileChunkLegacy.CODEC);
+            PayloadTypeRegistry.playC2S().register(Payloads.FileInfo.TYPE, Payloads.FileInfo.CODEC);
+            PayloadTypeRegistry.playS2C().register(Payloads.FileInfo.TYPE, Payloads.FileInfo.CODEC);
+            PayloadTypeRegistry.playS2C().register(Payloads.DownloadChunk.TYPE, Payloads.DownloadChunk.CODEC);
+            ServerPlayNetworking.registerGlobalReceiver(Payloads.FileChunk.TYPE, (payload, context) -> {
+                ServerPlayer player = context.player();
+                run(context.server(), () -> STORE.ingest(player, payload.json()));
+            });
+            ServerPlayNetworking.registerGlobalReceiver(Payloads.FileChunkLegacy.TYPE, (payload, context) -> {
+                ServerPlayer player = context.player();
+                run(context.server(), () -> STORE.ingest(player, payload.json()));
+            });
+            ServerPlayNetworking.registerGlobalReceiver(Payloads.FileInfo.TYPE, (payload, context) -> {
+                ServerPlayer player = context.player();
+                run(context.server(), () -> STORE.request(player, payload.message()));
+            });
+        }
+
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            MEDIA.bind(server);
+            if (STORE != null) STORE.bind(server, TRANSFERS);
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            MEDIA.tick();
+            if (STORE != null) {
+                STORE.tick();
+                TRANSFERS.tick(server);
+            }
+        });
+        ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            MEDIA.forgetPlayer(handler.player.getUUID());
+            if (STORE != null) STORE.onPlayerQuit(handler.player.getUUID());
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (STORE != null) STORE.shutdown();
+        });
+
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
+                RelayCommand.register(dispatcher));
+
+        LOGGER.info("[ImageTransfer] 已启用：媒体托管 {}，旧版中转={}，单图上限 {} MB",
+                Paths.media(gameDir),
+                STORE != null, CONFIG.maxImageMB);
+    }
+
+    /** 旧配置迁移：新文件不存在而旧文件存在 → 复制内容到新路径并删掉旧文件（键名未变，值保留）。 */
+    private static void migrateConfig(Path oldFile, Path newFile) {
+        try {
+            if (java.nio.file.Files.exists(newFile) || !java.nio.file.Files.exists(oldFile)) return;
+            java.nio.file.Files.copy(oldFile, newFile);
+            java.nio.file.Files.deleteIfExists(oldFile);
+            LOGGER.info("[ImageTransfer] 已迁移配置文件 {} -> {}", oldFile, newFile);
+        } catch (java.io.IOException e) {
+            LOGGER.warn("[ImageTransfer] 配置迁移失败: {}", e.getMessage());
+        }
+    }
+
+    /** 把包回调切到服务端主线程（网络线程里不能写盘/碰世界状态）。 */
+    private static void run(MinecraftServer server, Runnable task) {
+        if (server.isSameThread()) {
+            task.run();
+        } else {
+            server.execute(task);
+        }
+    }
+
+    /** 热重载；返回给命令用的结果说明。 */
+    public static String reloadConfig() {
+        RelayConfig fresh = RelayConfig.load(configPath);
+        String oldPath = CONFIG.storagePath;
+        CONFIG = fresh;
+        if (STORE != null) STORE.setConfig(fresh);
+        if (TRANSFERS != null) TRANSFERS.setConfig(fresh);
+        String extra = fresh.storagePath.equals(oldPath) ? "" : "（storagePath 已改动，需重启生效）";
+        return "配置已重载" + extra;
+    }
+
+    public static boolean pinByUrl(String url) {
+        return STORE != null && STORE.pinByUrl(url);
+    }
+}

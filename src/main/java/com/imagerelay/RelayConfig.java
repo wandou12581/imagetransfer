@@ -1,0 +1,281 @@
+package com.imagerelay;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * key = value + # 注释 的扁平配置。加载时补默认值并回写（注释里带单位）。
+ */
+public final class RelayConfig {
+
+    // ---- 总开关 ----
+    public boolean enabled = true;
+    public boolean autoDisableWhenChatImagePresent = true;
+
+    // ---- 存储 ----
+    public String storagePath = "image-relay";
+    public int maxImageMB = 2;
+    public int maxTotalGB = 16;
+    public int ttlDays = 30;
+    public int maxChunksPerImage = 512;
+
+    // ---- 带宽（服务器出站）----
+    public int serverToClientKbps = 1024;
+    public int perPlayerTotalKbps = 2048;
+    public int globalKbps = 16384;
+    public int chunkBytes = 16384;
+    public boolean slowStart = true;
+
+    // ---- 入站统计 ----
+    public int clientToServerWarnKbps = 0;
+
+    // ---- 频率 ----
+    public int maxSendsPerMinute = 6;
+    public int concurrentUploadsPerPlayer = 2;
+
+    // ---- 提示 ----
+    public boolean notifySender = true;
+    public int noticeCooldownSeconds = 5;
+    public String tooLargeMessage = "图片文件过大（%size% MB），请发送小于 %limit% MB 的图片";
+    public String rateLimitedMessage = "发送图片太快了，请 %sec% 秒后再试";
+    public String tooManyChunksMessage = "图片分块数量异常，已拒绝";
+    public String duplicatePathMessage = "该图片路径已被其他玩家占用，请改名后重发";
+
+    // ---- pin ----
+    public List<String> pinGlobs = new ArrayList<>(List.of("*skin*", "*cape*", "*皮肤*"));
+    public boolean pinnedUseOriginalName = true;
+    public int pinnedNameMaxLen = 64;
+    public int pinMaxTotalMB = 256;
+    public boolean pinOnlyForOps = false;
+
+    // ---- 日志 ----
+    public String logLevel = "info";
+    public boolean logRejectedUploads = true;
+
+    /** 未识别的键，原样保留写回。 */
+    private final Map<String, String> unknown = new LinkedHashMap<>();
+
+    public long maxImageBytes() {
+        return (long) maxImageMB * 1024L * 1024L;
+    }
+
+    public long maxTotalBytes() {
+        return (long) maxTotalGB * 1024L * 1024L * 1024L;
+    }
+
+    public long pinMaxBytes() {
+        return (long) pinMaxTotalMB * 1024L * 1024L;
+    }
+
+    public long ttlMillis() {
+        return (long) ttlDays * 24L * 3600L * 1000L;
+    }
+
+    /** 每 tick 的字节预算。 */
+    public double bytesPerTick(int kbps) {
+        return kbps * 1000.0 / 8.0 / 20.0;
+    }
+
+    public static RelayConfig load(Path file) {
+        RelayConfig c = new RelayConfig();
+        Map<String, String> kv = new LinkedHashMap<>();
+        if (Files.exists(file)) {
+            try {
+                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                    String s = line.trim();
+                    if (s.isEmpty() || s.startsWith("#") || s.startsWith("//")) continue;
+                    int eq = s.indexOf('=');
+                    if (eq <= 0) continue;
+                    kv.put(s.substring(0, eq).trim(), s.substring(eq + 1).trim());
+                }
+            } catch (IOException e) {
+                ImageRelay.LOGGER.warn("[ImageRelay] 读取配置失败，使用默认值: {}", e.getMessage());
+            }
+        }
+        c.apply(kv);
+        c.write(file);
+        return c;
+    }
+
+    private void apply(Map<String, String> kv) {
+        for (Map.Entry<String, String> e : kv.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            try {
+                switch (k) {
+                    case "enabled" -> enabled = bool(v, enabled);
+                    case "autoDisableWhenChatImagePresent" -> autoDisableWhenChatImagePresent = bool(v, autoDisableWhenChatImagePresent);
+                    case "storagePath" -> storagePath = v;
+                    case "maxImageMB" -> maxImageMB = integer(v, maxImageMB);
+                    case "maxTotalGB" -> maxTotalGB = integer(v, maxTotalGB);
+                    case "ttlDays" -> ttlDays = integer(v, ttlDays);
+                    case "maxChunksPerImage" -> maxChunksPerImage = integer(v, maxChunksPerImage);
+                    case "serverToClientKbps" -> serverToClientKbps = integer(v, serverToClientKbps);
+                    case "perPlayerTotalKbps" -> perPlayerTotalKbps = integer(v, perPlayerTotalKbps);
+                    case "globalKbps" -> globalKbps = integer(v, globalKbps);
+                    case "chunkBytes" -> chunkBytes = integer(v, chunkBytes);
+                    case "slowStart" -> slowStart = bool(v, slowStart);
+                    case "clientToServerWarnKbps" -> clientToServerWarnKbps = integer(v, clientToServerWarnKbps);
+                    case "maxSendsPerMinute" -> maxSendsPerMinute = integer(v, maxSendsPerMinute);
+                    case "concurrentUploadsPerPlayer" -> concurrentUploadsPerPlayer = integer(v, concurrentUploadsPerPlayer);
+                    case "notifySender" -> notifySender = bool(v, notifySender);
+                    case "noticeCooldownSeconds" -> noticeCooldownSeconds = integer(v, noticeCooldownSeconds);
+                    case "tooLargeMessage" -> tooLargeMessage = v;
+                    case "rateLimitedMessage" -> rateLimitedMessage = v;
+                    case "tooManyChunksMessage" -> tooManyChunksMessage = v;
+                    case "duplicatePathMessage" -> duplicatePathMessage = v;
+                    case "pinGlobs" -> {
+                        pinGlobs = new ArrayList<>();
+                        for (String p : v.split(",")) {
+                            String t = p.trim();
+                            if (!t.isEmpty()) pinGlobs.add(t);
+                        }
+                    }
+                    case "pinnedUseOriginalName" -> pinnedUseOriginalName = bool(v, pinnedUseOriginalName);
+                    case "pinnedNameMaxLen" -> pinnedNameMaxLen = integer(v, pinnedNameMaxLen);
+                    case "pinMaxTotalMB" -> pinMaxTotalMB = integer(v, pinMaxTotalMB);
+                    case "pinOnlyForOps" -> pinOnlyForOps = bool(v, pinOnlyForOps);
+                    case "logLevel" -> logLevel = v;
+                    case "logRejectedUploads" -> logRejectedUploads = bool(v, logRejectedUploads);
+                    default -> unknown.put(k, v);
+                }
+            } catch (Exception ex) {
+                ImageRelay.LOGGER.warn("[ImageRelay] 配置项 {} = {} 无效，保留默认值", k, v);
+            }
+        }
+        // 夹取到安全范围
+        maxImageMB = clamp(maxImageMB, 0, 64);
+        maxTotalGB = clamp(maxTotalGB, 1, 4096);
+        ttlDays = clamp(ttlDays, 1, 3650);
+        maxChunksPerImage = clamp(maxChunksPerImage, 1, 8192);
+        serverToClientKbps = clamp(serverToClientKbps, 0, 1_000_000);
+        perPlayerTotalKbps = clamp(perPlayerTotalKbps, 0, 1_000_000);
+        globalKbps = clamp(globalKbps, 0, 10_000_000);
+        chunkBytes = clamp(chunkBytes, 3000, 24000);
+        // base64 需要 3 的倍数，保证每块都能独立解码
+        chunkBytes = chunkBytes - (chunkBytes % 3);
+        maxSendsPerMinute = clamp(maxSendsPerMinute, 0, 1000);
+        concurrentUploadsPerPlayer = clamp(concurrentUploadsPerPlayer, 1, 32);
+        noticeCooldownSeconds = clamp(noticeCooldownSeconds, 0, 3600);
+        pinnedNameMaxLen = clamp(pinnedNameMaxLen, 8, 200);
+        pinMaxTotalMB = clamp(pinMaxTotalMB, 0, 4096);
+    }
+
+    public void write(Path file) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ============================================================\n");
+        sb.append("#  Image Relay —— 仅服务端          configVersion = 1\n");
+        sb.append("#  MC 1.21.1 / Fabric\n");
+        sb.append("#  单位：Kbps = 千比特/秒；MB = 1024*1024 字节；GB = 1024^3 字节\n");
+        sb.append("#  0 = 不限制；改完执行 /imagerelay reload 生效（storagePath 需重启）\n");
+        sb.append("#  缺失的键会自动补默认值并回写；本文件由模组生成，注释请勿删改后依赖\n");
+        sb.append("# ============================================================\n\n");
+
+        sb.append("# ---------- 总开关 ----------\n");
+        sb.append("# true = 启用中转；false = 完全不注册通道（客户端会一直等直到超时）\n");
+        sb.append("enabled = ").append(enabled).append('\n');
+        sb.append("# 检测到官方 chatimage 服务端已装时是否自动停用（同通道二选一）\n");
+        sb.append("autoDisableWhenChatImagePresent = ").append(autoDisableWhenChatImagePresent).append("\n\n");
+
+        sb.append("# ---------- 存储 ----------\n");
+        sb.append("# 相对服务端根目录（eula.txt 所在目录）的存储目录；改动需重启\n");
+        sb.append("storagePath = ").append(storagePath).append('\n');
+        sb.append("# 单图上限，单位 MB；超过则拒收并私聊提醒发送者\n");
+        sb.append("maxImageMB = ").append(maxImageMB).append('\n');
+        sb.append("# 磁盘配额，单位 GB；超出后按最久未使用（LRU）淘汰\n");
+        sb.append("maxTotalGB = ").append(maxTotalGB).append('\n');
+        sb.append("# 保留时长，单位 天；这是上限，不是保证（受 maxTotalGB 约束）\n");
+        sb.append("ttlDays = ").append(ttlDays).append('\n');
+        sb.append("# 单图分块上限，单位 块；挡住伪造 total 的脏包（2 MB 约 129 块）\n");
+        sb.append("maxChunksPerImage = ").append(maxChunksPerImage).append("\n\n");
+
+        sb.append("# ---------- 带宽（服务器出站：server -> client）----------\n");
+        sb.append("# 每个观看者每张图的上限，单位 Kbps；1024 = 1 Mbps\n");
+        sb.append("serverToClientKbps = ").append(serverToClientKbps).append('\n');
+        sb.append("# 同一玩家所有传输会话合计上限，单位 Kbps；0 = 不限制\n");
+        sb.append("perPlayerTotalKbps = ").append(perPlayerTotalKbps).append('\n');
+        sb.append("# 全服出站总上限，单位 Kbps；0 = 不限制\n");
+        sb.append("globalKbps = ").append(globalKbps).append('\n');
+        sb.append("# 单块原始字节数，单位 字节（自动取 3 的倍数，base64 后约 ×1.33）\n");
+        sb.append("chunkBytes = ").append(chunkBytes).append('\n');
+        sb.append("# 慢启动：先发 1 块让客户端立刻显示进度\n");
+        sb.append("slowStart = ").append(slowStart).append("\n\n");
+
+        sb.append("# ---------- 入站（只统计，服务端无法让客户端发慢）----------\n");
+        sb.append("# 单次上传速率超过该值时打 WARN，单位 Kbps；0 = 不记录\n");
+        sb.append("clientToServerWarnKbps = ").append(clientToServerWarnKbps).append("\n\n");
+
+        sb.append("# ---------- 频率限制 ----------\n");
+        sb.append("# 每人每分钟最多发图数，单位 张/分钟；0 = 不限制\n");
+        sb.append("maxSendsPerMinute = ").append(maxSendsPerMinute).append('\n');
+        sb.append("# 每人同时进行的上传数，单位 个\n");
+        sb.append("concurrentUploadsPerPlayer = ").append(concurrentUploadsPerPlayer).append("\n\n");
+
+        sb.append("# ---------- 提示（私有系统消息，只发给发送者）----------\n");
+        sb.append("notifySender = ").append(notifySender).append('\n');
+        sb.append("# 同一玩家同类提醒的冷却，单位 秒；0 = 不冷却\n");
+        sb.append("noticeCooldownSeconds = ").append(noticeCooldownSeconds).append('\n');
+        sb.append("# 占位符：%size% 实际大小(MB) %limit% 配置上限(MB) %sec% 秒数\n");
+        sb.append("tooLargeMessage = ").append(tooLargeMessage).append('\n');
+        sb.append("rateLimitedMessage = ").append(rateLimitedMessage).append('\n');
+        sb.append("tooManyChunksMessage = ").append(tooManyChunksMessage).append('\n');
+        sb.append("duplicatePathMessage = ").append(duplicatePathMessage).append("\n\n");
+
+        sb.append("# ---------- pin（命中 glob 的图片不因 TTL 删除）----------\n");
+        sb.append("# 逗号分隔的 glob（* 与 ?，不区分大小写），匹配原始文件名\n");
+        sb.append("pinGlobs = ").append(String.join(", ", pinGlobs)).append('\n');
+        sb.append("# pin 图是否用原始文件名存盘（pinned/<名称>.<8位哈希>.bin）\n");
+        sb.append("pinnedUseOriginalName = ").append(pinnedUseOriginalName).append('\n');
+        sb.append("# 文件名主体最大长度，单位 字符\n");
+        sb.append("pinnedNameMaxLen = ").append(pinnedNameMaxLen).append('\n');
+        sb.append("# pin 图片总量上限，单位 MB；超出后按最旧取消 pin\n");
+        sb.append("pinMaxTotalMB = ").append(pinMaxTotalMB).append('\n');
+        sb.append("# 仅 OP 的图片自动 pin；false = 所有人都自动 pin（有滥用风险）\n");
+        sb.append("pinOnlyForOps = ").append(pinOnlyForOps).append("\n\n");
+
+        sb.append("# ---------- 日志 ----------\n");
+        sb.append("logLevel = ").append(logLevel).append('\n');
+        sb.append("logRejectedUploads = ").append(logRejectedUploads).append('\n');
+
+        if (!unknown.isEmpty()) {
+            sb.append("\n# ---------- 未识别的键（原样保留，可能是旧版或手写错误）----------\n");
+            for (Map.Entry<String, String> e : unknown.entrySet()) {
+                sb.append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+            }
+        }
+
+        try {
+            Path parent = file.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Files.writeString(file, sb.toString(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            ImageRelay.LOGGER.warn("[ImageRelay] 写配置失败: {}", e.getMessage());
+        }
+    }
+
+    private static boolean bool(String v, boolean def) {
+        String s = v.toLowerCase(Locale.ROOT);
+        if (s.equals("true") || s.equals("yes") || s.equals("on") || s.equals("1")) return true;
+        if (s.equals("false") || s.equals("no") || s.equals("off") || s.equals("0")) return false;
+        return def;
+    }
+
+    private static int integer(String v, int def) {
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static int clamp(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+}

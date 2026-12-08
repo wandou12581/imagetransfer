@@ -1,0 +1,15 @@
+# 构建产物与本地环境
+build/
+.gradle/
+run/
+dist/
+
+# README 暂不上传（仓库里的 README 由维护者自行维护）
+README.md
+
+# 第三方编译期依赖（版权归原作者，不入库）
+libs/*.jar
+
+# IDE
+.idea/
+*.iml

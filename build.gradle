@@ -1,0 +1,52 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version "1.17.19"
+}
+
+group = 'com.imagetransfer'
+version = '0.3.0-beta'
+
+base {
+    archivesName = 'ImageTransfer'
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:1.21.1"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:0.16.14"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:0.116.17+1.21.1"
+
+    // ChatImage 仅编译期（客户端运行时用玩家自己装的那份）
+    compileOnly files('libs/ChatImage-1.4.7+1.21+fabric.jar')
+    compileOnly files('libs/ChatImageCode-0.12.2.jar')
+
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching('fabric.mod.json') {
+        expand "version": version
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

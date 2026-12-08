@@ -1,0 +1,14 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "com.imagecache.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ChatImageClientAdapterMixin",
+    "FileImageHandlerMixin",
+    "ChatSendMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

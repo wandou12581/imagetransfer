@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "image_transfer",
+  "version": "${version}",
+  "name": "图片传输 (Image Transfer)",
+  "description": "一个 jar 双端：服务端按内容 id 落盘托管图片，客户端借 ChatImage 渲染并做磁盘缓存；拖拽/粘贴/手打路径都会在发送前上传成短链。",
+  "authors": [
+    "AI-generated"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.imagerelay.ImageRelay"
+    ],
+    "client": [
+      "com.imagecache.ImageCacheMod"
+    ]
+  },
+  "mixins": [
+    "imagecache.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "chatimage": ">=1.4.0"
+  }
+}
