@@ -4,6 +4,7 @@
   "version": "${version}",
   "name": "图片传输 (Image Transfer)",
   "description": "一个 jar 双端：服务端按内容 id 落盘托管图片，客户端借 ChatImage 渲染并做磁盘缓存；拖拽/粘贴/手打路径都会在发送前上传成短链。",
+  "icon": "assets/image_transfer/icon.png",
   "authors": [
     "AI-generated"
   ],

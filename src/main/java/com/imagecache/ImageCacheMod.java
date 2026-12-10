@@ -19,8 +19,12 @@ public class ImageCacheMod implements ClientModInitializer {
 
     public static final Logger LOGGER = LoggerFactory.getLogger("image-cache");
 
-    public static CacheConfig CONFIG;
+    public static volatile CacheConfig CONFIG;
+    private static Path configPath;
+    private static long lastConfigMtime;
     public static DiskCache CACHE;
+    /** 客户端是否装了 ChatImage；没有时走“文本模式”（按钮接收/拒收 + 自带拖拽）。 */
+    public static boolean HAS_CHATIMAGE;
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ImageCache-IO");
@@ -32,10 +36,7 @@ public class ImageCacheMod implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("chatimage")) {
-            LOGGER.warn("[ImageTransfer] 客户端未装 ChatImage，图片渲染/改写功能停用（服务端媒体托管不受影响）。");
-            return;
-        }
+        HAS_CHATIMAGE = FabricLoader.getInstance().isModLoaded("chatimage");
         Path configDir = FabricLoader.getInstance().getConfigDir().resolve("imagetransfer");
         try {
             java.nio.file.Files.createDirectories(configDir);
@@ -53,11 +54,12 @@ public class ImageCacheMod implements ClientModInitializer {
         } catch (java.io.IOException e) {
             LOGGER.warn("[ImageTransfer] 客户端配置迁移失败: {}", e.getMessage());
         }
+        configPath = cfgFile;
         CONFIG = CacheConfig.load(cfgFile);
+        rememberConfigMtime();
 
         Path gameDir = FabricLoader.getInstance().getGameDir();
-        com.imagerelay.Paths.migrateIfNeeded(gameDir.resolve("image-cache"),
-                gameDir.resolve(CONFIG.cachePath));
+        com.imagerelay.Paths.migrateLayout(gameDir);
         Path root = gameDir.resolve(CONFIG.cachePath);
         CACHE = new DiskCache(root, LOGGER::warn);
         CACHE.load();
@@ -73,12 +75,21 @@ public class ImageCacheMod implements ClientModInitializer {
         }
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (++ticks % 600 == 0 && CONFIG.enabled) {
+            ticks++;
+            if (ticks % 20 == 0) {
+                Handled.tick();
+                MediaTransfer.tick();
+                Selftest.tick();
+                autoReloadCheck();
+            }
+            if (ticks % 600 == 0 && CONFIG.enabled) {
                 IO.submit(ImageCacheMod::gc);
             } else if (ticks % 100 == 0) {
                 IO.submit(CACHE::save);
             }
-        });        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+        });
+
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             CACHE.save();
             IO.shutdown();
         });
@@ -91,9 +102,42 @@ public class ImageCacheMod implements ClientModInitializer {
                 (payload, context) -> MediaTransfer.onData(payload));
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.Missing.TYPE,
                 (payload, context) -> MediaTransfer.onMissing(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.MediaMeta.TYPE,
+                (payload, context) -> MediaTransfer.onMeta(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientConfigList.TYPE,
+                (payload, context) -> printClientConfigList());
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientConfigSet.TYPE,
+                (payload, context) -> {
+                    String msg = applyConfigValue(payload.key(), payload.value());
+                    var player = net.minecraft.client.Minecraft.getInstance().player;
+                    if (player != null) {
+                        player.displayClientMessage(
+                                net.minecraft.network.chat.Component.literal("[图传] " + msg), false);
+                    }
+                });
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientReload.TYPE,
+                (payload, context) -> {
+                    String msg = reloadConfig();
+                    var player = net.minecraft.client.Minecraft.getInstance().player;
+                    if (player != null) {
+                        player.displayClientMessage(
+                                net.minecraft.network.chat.Component.literal("[图传] " + msg), false);
+                    }
+                });
 
         net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback.EVENT.register(
-                (dispatcher, registryAccess) -> ImgCommand.register(dispatcher));
+                (dispatcher, registryAccess) -> {
+                    ImgCommand.register(dispatcher);
+                    ClientCommands.register(dispatcher);
+
+                });
+
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register(
+                (handler, sender, client) -> Handled.clear());
+
+        if (!HAS_CHATIMAGE) {
+            LOGGER.info("[ImageTransfer] 客户端未装 ChatImage：进入文本模式（[接收]/[拒收] 按钮 + 自带拖拽上传）。");
+        }
     }
 
     private static void gc() {
@@ -113,5 +157,96 @@ public class ImageCacheMod implements ClientModInitializer {
 
     public static boolean enabled() {
         return CONFIG != null && CONFIG.enabled && CACHE != null;
+    }
+
+    /** 热重载客户端配置；返回给命令的摘要。 */
+    public static String reloadConfig() {
+        CacheConfig fresh = CacheConfig.load(configPath);
+        String oldPath = CONFIG.cachePath;
+        if (!oldPath.equals(fresh.cachePath)) {
+            fresh.cachePath = oldPath;
+            LOGGER.warn("[ImageCache] cachePath 改动需重启生效，继续使用 {}", oldPath);
+        }
+        CONFIG = fresh;
+        rememberConfigMtime();
+        return String.format("配置已重载：预览=%s 超时=%ds 缓存上限=%dGB 单图=%dMB",
+                fresh.previewEnabled, fresh.textModeTimeoutSeconds, fresh.maxTotalGB, fresh.maxFileMB);
+    }
+
+    private static void rememberConfigMtime() {
+        try {
+            lastConfigMtime = java.nio.file.Files.getLastModifiedTime(configPath).toMillis();
+        } catch (java.io.IOException ignored) {
+            lastConfigMtime = 0L;
+        }
+    }
+
+    private static void autoReloadCheck() {
+        if (CONFIG == null || CONFIG.autoReloadSeconds <= 0) return;
+        try {
+            long now = java.nio.file.Files.getLastModifiedTime(configPath).toMillis();
+            if (now != lastConfigMtime) {
+                LOGGER.info("[ImageCache] 检测到客户端配置变更，自动重载");
+                reloadConfig();
+            }
+        } catch (java.io.IOException ignored) {
+        }
+    }
+
+    private static final java.util.Map<String, String> CLIENT_NAMES = java.util.Map.of(
+            "maxTotalGB", "缓存上限(GB)",
+            "ttlDays", "缓存保留天数",
+            "maxFileMB", "单图上限(MB)",
+            "minFreeDiskGB", "最小剩余空间(GB)",
+            "textModeTimeoutSeconds", "文本模式超时(秒)");
+
+    private static final java.util.List<String> CLIENT_KEY_ORDER = java.util.List.of(
+            "maxTotalGB", "ttlDays", "maxFileMB", "minFreeDiskGB", "textModeTimeoutSeconds");
+    private static int readClientValue(String key) {
+        CacheConfig c = CONFIG;
+        return switch (key) {
+            case "maxTotalGB" -> c.maxTotalGB;
+            case "ttlDays" -> c.ttlDays;
+            case "maxFileMB" -> c.maxFileMB;
+            case "minFreeDiskGB" -> c.minFreeDiskGB;
+            case "textModeTimeoutSeconds" -> c.textModeTimeoutSeconds;
+            default -> Integer.MIN_VALUE;
+        };
+    }
+
+    private static void writeClientValue(String key, int value) {
+        CacheConfig c = CONFIG;
+        switch (key) {
+            case "maxTotalGB" -> c.maxTotalGB = value;
+            case "ttlDays" -> c.ttlDays = value;
+            case "maxFileMB" -> c.maxFileMB = value;
+            case "minFreeDiskGB" -> c.minFreeDiskGB = value;
+            case "textModeTimeoutSeconds" -> c.textModeTimeoutSeconds = value;
+            default -> {
+            }
+        }
+    }
+
+    /** 由服务端转发的 /imagerelay client set 调用：改内存 → 写盘 → 重新加载（顺带 clamp）。 */
+    public static String applyConfigValue(String key, int value) {
+        int old = readClientValue(key);
+        if (old == Integer.MIN_VALUE) return "未知配置项：" + key;
+        writeClientValue(key, value);
+        CONFIG.write(configPath);
+        reloadConfig();
+        int now = readClientValue(key);
+        String extra = now != value ? "（超出范围，已限制为 " + now + "）" : "";
+        return CLIENT_NAMES.getOrDefault(key, key) + " 已更改为 " + now + extra;
+    }
+
+    /** 打印客户端可修改的配置（/imagerelay client list 由服务端触发）。 */
+    public static void printClientConfigList() {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null) return;
+        player.displayClientMessage(net.minecraft.network.chat.Component.literal("[图传] 可修改的配置："), false);
+        for (String key : CLIENT_KEY_ORDER.stream().sorted().toList()) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.literal(
+                    "  " + CLIENT_NAMES.getOrDefault(key, key) + " (" + key + ") = " + readClientValue(key)), false);
+        }
     }
 }

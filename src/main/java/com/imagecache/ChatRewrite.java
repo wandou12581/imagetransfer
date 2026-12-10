@@ -67,7 +67,7 @@ public final class ChatRewrite {
         PathScanner.Hit hit = hits.get(index);
         if (mc.player != null) {
             mc.player.displayClientMessage(
-                    Component.literal("[图片缓存] 上传中 " + (index + 1) + "/" + hits.size() + " …"), true);
+                    Component.literal("[图传] 上传中 " + (index + 1) + "/" + hits.size() + " …"), true);
         }
         MediaTransfer.upload(Path.of(hit.path()), result -> {
             if (!MediaIds.isSafeId(result)) {
@@ -103,7 +103,7 @@ public final class ChatRewrite {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
             mc.player.displayClientMessage(
-                    Component.literal("[图片缓存] " + reason + "，本条消息未发送").withStyle(ChatFormatting.RED), false);
+                    Component.literal("[图传] " + reason + "，本条消息未发送").withStyle(ChatFormatting.RED), false);
         }
     }
 

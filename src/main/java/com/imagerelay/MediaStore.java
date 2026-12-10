@@ -4,6 +4,7 @@ import com.imagerelay.net.MediaIds;
 import com.imagerelay.net.MediaPayloads;
 import com.imagerelay.net.MediaUploadBuffer;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -30,19 +31,25 @@ public final class MediaStore {
     private static final class Pending {
         final MediaUploadBuffer buffer;
         final long startedAt;
+        final boolean preview;
+        final String parentId;
 
-        Pending(MediaUploadBuffer buffer, long startedAt) {
+        Pending(MediaUploadBuffer buffer, long startedAt, boolean preview, String parentId) {
             this.buffer = buffer;
             this.startedAt = startedAt;
+            this.preview = preview;
+            this.parentId = parentId;
         }
     }
 
-    private final RelayConfig cfg;
+    private volatile RelayConfig cfg;
     private final Path gameDir;
     private final Map<UUID, Map<UUID, Pending>> uploads = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastUpload = new ConcurrentHashMap<>();
     private Path mediaDir;
+    private Path previewsDir;
     private MinecraftServer server;
+    private MediaSender sender;
 
     public MediaStore(RelayConfig cfg, Path gameDir) {
         this.cfg = cfg;
@@ -52,8 +59,11 @@ public final class MediaStore {
     public void bind(MinecraftServer server) {
         this.server = server;
         this.mediaDir = Paths.media(gameDir);
+        this.previewsDir = mediaDir.resolve("previews");
+        this.sender = new MediaSender(cfg);
         try {
             Files.createDirectories(mediaDir);
+            Files.createDirectories(previewsDir);
         } catch (IOException e) {
             ImageRelay.LOGGER.warn("[ImageRelay] 媒体目录创建失败: {}", e.getMessage());
         }
@@ -62,6 +72,12 @@ public final class MediaStore {
 
     public Path dir() {
         return mediaDir;
+    }
+
+    /** 热重载：新配置从下一个请求/下一 tick 开始生效。 */
+    public void setConfig(RelayConfig cfg) {
+        this.cfg = cfg;
+        if (sender != null) sender.setConfig(cfg);
     }
 
     // ---------------------------------------------------------------- 上传
@@ -74,19 +90,28 @@ public final class MediaStore {
             result(player, msg.uploadId(), "", "busy");
             return;
         }
-        Long last = lastUpload.get(player.getUUID());
-        if (last != null && now - last < 1500L) {
-            result(player, msg.uploadId(), "", "rate_limited");
-            return;
+        // 预览紧跟着原图上传，跳过“每 1.5 秒一次”的上传冷却，否则必被自己的原图卡住
+        if (!msg.preview()) {
+            Long last = lastUpload.get(player.getUUID());
+            if (last != null && now - last < 1500L) {
+                result(player, msg.uploadId(), "", "rate_limited");
+                return;
+            }
         }
-        long maxBytes = (long) cfg.maxImageMB * 1024 * 1024;
+        long maxBytes = msg.preview() ? 512L * 1024 : (long) cfg.maxImageMB * 1024 * 1024;
         if (msg.totalBytes() <= 0 || msg.totalBytes() > maxBytes) {
             result(player, msg.uploadId(), "", "too_large");
             return;
         }
-        lastUpload.put(player.getUUID(), now);
+        String parentId = msg.preview() ? msg.parentId() : null;
+        if (msg.preview() && (parentId == null || !MediaIds.isSafeId(parentId))) {
+            result(player, msg.uploadId(), "", "invalid");
+            return;
+        }
+        if (!msg.preview()) lastUpload.put(player.getUUID(), now);
         uploads.computeIfAbsent(player.getUUID(), k -> new ConcurrentHashMap<>())
-                .put(msg.uploadId(), new Pending(new MediaUploadBuffer(msg.totalBytes(), (int) maxBytes), now));
+                .put(msg.uploadId(), new Pending(new MediaUploadBuffer(msg.totalBytes(), (int) maxBytes),
+                        now, msg.preview(), parentId));
     }
 
     public void onChunk(ServerPlayer player, MediaPayloads.UploadChunk msg) {
@@ -108,13 +133,17 @@ public final class MediaStore {
         byte[] content = pending.buffer.bytes();
         MinecraftServer srv = player.getServer();
         if (srv == null) return;
-        srv.execute(() -> store(player, msg.uploadId(), content));
+        srv.execute(() -> store(player, msg.uploadId(), content, pending));
     }
 
-    private void store(ServerPlayer player, UUID uploadId, byte[] content) {
+    private void store(ServerPlayer player, UUID uploadId, byte[] content, Pending pending) {
         String ext = MediaIds.extensionOf(content);
         if (ext == null) {
             result(player, uploadId, "", "not_image");
+            return;
+        }
+        if (pending != null && pending.preview) {
+            storePreview(player, uploadId, content, ext, pending.parentId);
             return;
         }
         String mediaId = MediaIds.idFor(content, ext);
@@ -128,13 +157,65 @@ public final class MediaStore {
             prune();
             ImageRelay.LOGGER.info("[ImageRelay] 入库媒体 {} ({} 字节)", mediaId, content.length);
             result(player, uploadId, mediaId, "");
+            hintPlayersWithoutMod();
         } catch (IOException e) {
             ImageRelay.LOGGER.warn("[ImageRelay] 媒体写盘失败: {}", e.getMessage());
             result(player, uploadId, "", "io");
         }
     }
 
+    /** 预览入库：存到 previews/&lt;原图id&gt;.&lt;ext&gt;，不进入内容寻址索引。 */
+    private void storePreview(ServerPlayer player, UUID uploadId, byte[] content, String ext, String parentId) {
+        try {
+            Path file = previewsDir.resolve(parentId + "." + ext);
+            Path tmp = previewsDir.resolve(parentId + "." + ext + ".tmp");
+            Files.write(tmp, content);
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            ImageRelay.LOGGER.info("[ImageRelay] 入库预览 {} ({} 字节)", parentId, content.length);
+            result(player, uploadId, parentId, "");
+        } catch (IOException e) {
+            ImageRelay.LOGGER.warn("[ImageRelay] 预览写盘失败: {}", e.getMessage());
+            result(player, uploadId, "", "io");
+        }
+    }
+
     // ---------------------------------------------------------------- 下载
+
+    public void onPreview(ServerPlayer player, MediaPayloads.PreviewRequest msg) {
+        String mediaId = msg.mediaId();
+        if (!MediaIds.isSafeId(mediaId)) {
+            missing(player, mediaId);
+            return;
+        }
+        MinecraftServer srv = player.getServer();
+        if (srv == null) return;
+        srv.execute(() -> {
+            Path file = findPreview(mediaId);
+            if (file == null) {
+                missing(player, mediaId);
+                return;
+            }
+            try {
+                byte[] bytes = Files.readAllBytes(file);
+                ServerPlayNetworking.send(player, new MediaPayloads.MediaMeta(
+                        mediaId, bytes.length, cfg.mediaKbpsPerViewer, true));
+                sender.send(player, mediaId, bytes);
+            } catch (IOException e) {
+                missing(player, mediaId);
+            }
+        });
+    }
+
+    private Path findPreview(String mediaId) {
+        try (var list = Files.list(previewsDir)) {
+            return list.filter(p -> {
+                String n = p.getFileName().toString();
+                return n.startsWith(mediaId + ".") && !n.endsWith(".tmp");
+            }).findFirst().orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
 
     public void onFetch(ServerPlayer player, MediaPayloads.Fetch msg) {
         String mediaId = msg.mediaId();
@@ -159,11 +240,9 @@ public final class MediaStore {
                 missing(player, mediaId);
                 return;
             }
-            for (int offset = 0; offset < bytes.length; offset += MediaIds.CHUNK_BYTES) {
-                int len = Math.min(MediaIds.CHUNK_BYTES, bytes.length - offset);
-                ServerPlayNetworking.send(player, new MediaPayloads.Data(
-                        mediaId, offset, bytes.length, Arrays.copyOfRange(bytes, offset, offset + len)));
-            }
+            ServerPlayNetworking.send(player, new MediaPayloads.MediaMeta(
+                    mediaId, bytes.length, cfg.mediaKbpsPerViewer, false));
+            sender.send(player, mediaId, bytes);
         } catch (IOException e) {
             missing(player, mediaId);
         }
@@ -177,11 +256,27 @@ public final class MediaStore {
             e.getValue().entrySet().removeIf(en -> now - en.getValue().startedAt > STALE_UPLOAD_MS);
             if (e.getValue().isEmpty()) uploads.remove(e.getKey());
         }
+        if (sender != null) sender.tick();
     }
 
     public void forgetPlayer(UUID uuid) {
         uploads.remove(uuid);
         lastUpload.remove(uuid);
+        if (sender != null) sender.forget(uuid);
+    }
+
+    /** 图片入库后，给所有“客户端没装本模组”的在线玩家发一条提示（每张图都发，不节流）。 */
+    private void hintPlayersWithoutMod() {
+        MinecraftServer srv = server;
+        if (srv == null) return;
+        for (ServerPlayer p : srv.getPlayerList().getPlayers()) {
+            try {
+                if (ServerPlayNetworking.canSend(p, MediaPayloads.Data.TYPE)) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            p.sendSystemMessage(Component.literal("[图传] 无法显示图片，请联系服主或管理员安装相应插件"));
+        }
     }
 
     private void prune() {
@@ -213,6 +308,32 @@ public final class MediaStore {
                 total -= Files.size(p);
                 Files.deleteIfExists(p);
             }
+            prunePreviews(now);
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** 预览跟随原图：原图没了或超期的预览一并删除。 */
+    private void prunePreviews(long now) {
+        try (var list = Files.list(previewsDir)) {
+            list.forEach(p -> {
+                String n = p.getFileName().toString();
+                if (n.endsWith(".tmp")) {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                    }
+                    return;
+                }
+                int dot = n.lastIndexOf('.');
+                String parent = dot > 0 ? n.substring(0, dot) : n;
+                try {
+                    boolean orphan = !Files.exists(mediaDir.resolve(parent));
+                    boolean expired = now - Files.getLastModifiedTime(p).toMillis() > RETENTION_MS;
+                    if (orphan || expired) Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
         } catch (IOException ignored) {
         }
     }

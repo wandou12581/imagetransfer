@@ -50,10 +50,10 @@ public class ImageRelay implements ModInitializer {
         Path legacyConfig = FabricLoader.getInstance().getConfigDir().resolve("imagerelay.conf");
         migrateConfig(legacyConfig, configPath);
         CONFIG = RelayConfig.load(configPath);
+        rememberConfigMtime();
 
-        // 旧目录迁移（小写统一布局）
-        Paths.migrateIfNeeded(gameDir.resolve("image-relay"), Paths.relay(gameDir));
-        Paths.migrateIfNeeded(gameDir.resolve("image-relay-media"), Paths.media(gameDir));
+        // 旧目录迁移（服务端/客户端分目录）
+        Paths.migrateLayout(gameDir);
 
         // ---- 媒体托管（自家协议，和 chatimage:* 不冲突，始终启用）----
         MEDIA = new MediaStore(CONFIG, gameDir);
@@ -73,6 +73,10 @@ public class ImageRelay implements ModInitializer {
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.Fetch.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             run(context.server(), () -> MEDIA.onFetch(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.PreviewRequest.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> MEDIA.onPreview(player, payload));
         });
 
         // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
@@ -113,6 +117,7 @@ public class ImageRelay implements ModInitializer {
                 STORE.tick();
                 TRANSFERS.tick(server);
             }
+            if (++tickCounter % 20 == 0) autoReloadCheck();
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             MEDIA.forgetPlayer(handler.player.getUUID());
@@ -155,14 +160,137 @@ public class ImageRelay implements ModInitializer {
     public static String reloadConfig() {
         RelayConfig fresh = RelayConfig.load(configPath);
         String oldPath = CONFIG.storagePath;
+        int oldTotal = CONFIG.mediaKbpsTotal;
+        int oldPer = CONFIG.mediaKbpsPerViewer;
         CONFIG = fresh;
         if (STORE != null) STORE.setConfig(fresh);
         if (TRANSFERS != null) TRANSFERS.setConfig(fresh);
+        if (MEDIA != null) MEDIA.setConfig(fresh);
+        rememberConfigMtime();
         String extra = fresh.storagePath.equals(oldPath) ? "" : "（storagePath 已改动，需重启生效）";
-        return "配置已重载" + extra;
+        return String.format("配置已重载：mediaKbpsTotal %d→%d，perViewer %d→%d，maxImageMB=%d%s",
+                oldTotal, fresh.mediaKbpsTotal, oldPer, fresh.mediaKbpsPerViewer,
+                fresh.maxImageMB, extra);
+    }
+
+    private static long lastConfigMtime;
+    private static int tickCounter;
+
+    private static void rememberConfigMtime() {
+        try {
+            lastConfigMtime = java.nio.file.Files.getLastModifiedTime(configPath).toMillis();
+        } catch (java.io.IOException ignored) {
+            lastConfigMtime = 0L;
+        }
+    }
+
+    /** 自动重载（服务端）：autoReloadSeconds>0 时按文件 mtime 检查。 */
+    private static void autoReloadCheck() {
+        if (CONFIG == null || CONFIG.autoReloadSeconds <= 0) return;
+        try {
+            long now = java.nio.file.Files.getLastModifiedTime(configPath).toMillis();
+            if (now != lastConfigMtime) {
+                LOGGER.info("[ImageTransfer] 检测到配置变更，自动重载");
+                reloadConfig();
+            }
+        } catch (java.io.IOException ignored) {
+        }
     }
 
     public static boolean pinByUrl(String url) {
         return STORE != null && STORE.pinByUrl(url);
+    }
+
+    /** 配置项中文名（用于提示与 list）。 */
+    public static final java.util.Map<String, String> SERVER_KEY_NAMES = java.util.Map.ofEntries(
+            java.util.Map.entry("maxImageMB", "单图上限(MB)"),
+            java.util.Map.entry("mediaKbpsTotal", "媒体总出口限速(Kbps)"),
+            java.util.Map.entry("mediaKbpsPerViewer", "媒体单人限速(Kbps)"),
+            java.util.Map.entry("ttlDays", "图片保存天数"),
+            java.util.Map.entry("maxTotalGB", "磁盘容量上限(GB)"),
+            java.util.Map.entry("maxChunksPerImage", "单图分块上限"),
+            java.util.Map.entry("serverToClientKbps", "中转单人限速(Kbps)"),
+            java.util.Map.entry("perPlayerTotalKbps", "玩家总限速(Kbps)"),
+            java.util.Map.entry("globalKbps", "全服总限速(Kbps)"),
+            java.util.Map.entry("chunkBytes", "分块字节数"),
+            java.util.Map.entry("maxSendsPerMinute", "每分钟上传次数"),
+            java.util.Map.entry("concurrentUploadsPerPlayer", "每人并发上传数"));
+
+    public static final java.util.Map<String, String> CLIENT_KEY_NAMES = java.util.Map.of(
+            "maxTotalGB", "缓存上限(GB)",
+            "ttlDays", "缓存保留天数",
+            "maxFileMB", "单图上限(MB)",
+            "minFreeDiskGB", "最小剩余空间(GB)",
+            "textModeTimeoutSeconds", "文本模式超时(秒)");
+
+    /** 客户端可设置的键（/imagerelay client set）。 */
+    public static final java.util.Set<String> CLIENT_KEYS = java.util.Set.of(
+            "maxTotalGB", "ttlDays", "maxFileMB", "minFreeDiskGB", "textModeTimeoutSeconds");
+
+    /** 服务端可设置的键（/imagerelay server set）。 */
+    public static final java.util.Set<String> SERVER_KEYS = java.util.Set.of(
+            "maxImageMB", "mediaKbpsTotal", "mediaKbpsPerViewer",
+            "ttlDays", "maxTotalGB", "maxChunksPerImage",
+            "serverToClientKbps", "perPlayerTotalKbps", "globalKbps",
+            "chunkBytes", "maxSendsPerMinute", "concurrentUploadsPerPlayer");
+
+    /** 修改一个服务端配置并立即生效（写盘 + 重新加载 + 下发调度器）。 */
+    public static String setConfigValue(String key, int value) {
+        RelayConfig c = CONFIG;
+        int old;
+        switch (key) {
+            case "maxImageMB" -> { old = c.maxImageMB; c.maxImageMB = value; }
+            case "mediaKbpsTotal" -> { old = c.mediaKbpsTotal; c.mediaKbpsTotal = value; }
+            case "mediaKbpsPerViewer" -> { old = c.mediaKbpsPerViewer; c.mediaKbpsPerViewer = value; }
+            case "ttlDays" -> { old = c.ttlDays; c.ttlDays = value; }
+            case "maxTotalGB" -> { old = c.maxTotalGB; c.maxTotalGB = value; }
+            case "maxChunksPerImage" -> { old = c.maxChunksPerImage; c.maxChunksPerImage = value; }
+            case "serverToClientKbps" -> { old = c.serverToClientKbps; c.serverToClientKbps = value; }
+            case "perPlayerTotalKbps" -> { old = c.perPlayerTotalKbps; c.perPlayerTotalKbps = value; }
+            case "globalKbps" -> { old = c.globalKbps; c.globalKbps = value; }
+            case "chunkBytes" -> { old = c.chunkBytes; c.chunkBytes = value; }
+            case "maxSendsPerMinute" -> { old = c.maxSendsPerMinute; c.maxSendsPerMinute = value; }
+            case "concurrentUploadsPerPlayer" -> { old = c.concurrentUploadsPerPlayer; c.concurrentUploadsPerPlayer = value; }
+            default -> {
+                return "未知配置项：" + key;
+            }
+        }
+        try {
+            c.write(configPath);
+        } catch (Exception e) {
+            return "写入配置失败：" + e.getMessage();
+        }
+        reloadConfig();
+        int now = readServerValue(key);
+        String extra = now != value ? "（超出范围，已限制为 " + now + "）" : "";
+        return SERVER_KEY_NAMES.getOrDefault(key, key) + " 已更改为 " + now + extra;
+    }
+
+    private static int readServerValue(String key) {
+        RelayConfig c = CONFIG;
+        return switch (key) {
+            case "maxImageMB" -> c.maxImageMB;
+            case "mediaKbpsTotal" -> c.mediaKbpsTotal;
+            case "mediaKbpsPerViewer" -> c.mediaKbpsPerViewer;
+            case "ttlDays" -> c.ttlDays;
+            case "maxTotalGB" -> c.maxTotalGB;
+            case "maxChunksPerImage" -> c.maxChunksPerImage;
+            case "serverToClientKbps" -> c.serverToClientKbps;
+            case "perPlayerTotalKbps" -> c.perPlayerTotalKbps;
+            case "globalKbps" -> c.globalKbps;
+            case "chunkBytes" -> c.chunkBytes;
+            case "maxSendsPerMinute" -> c.maxSendsPerMinute;
+            case "concurrentUploadsPerPlayer" -> c.concurrentUploadsPerPlayer;
+            default -> -1;
+        };
+    }
+
+    /** /imagerelay server list：返回每一项的当前值。 */
+    public static java.util.List<String> listServerValues() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String key : SERVER_KEYS.stream().sorted().toList()) {
+            out.add(SERVER_KEY_NAMES.getOrDefault(key, key) + " (" + key + ") = " + readServerValue(key));
+        }
+        return out;
     }
 }

@@ -119,8 +119,28 @@ public final class DiskCache {
         return true;
     }
 
-    public byte[] read(String url) {
+    /** 返回缓存文件的实际路径（存在才返回，否则 null）。 */
+    public Path fileFor(String url) {
+        Entry e = index.get(keyOf(url));
+        if (e == null) return null;
+        Path p = root.resolve(e.file);
+        return Files.isRegularFile(p) ? p : null;
+    }
+
+    /** 删除某个 url 的缓存（拒收时用，保证之后“接收”会重新下载）。 */
+    public void removeCached(String url) {
         String key = keyOf(url);
+        Entry e = index.remove(key);
+        if (e == null) return;
+        try {
+            Files.deleteIfExists(root.resolve(e.file));
+        } catch (IOException ignored) {
+        }
+        dirty = true;
+        save();
+    }
+
+    public byte[] read(String url) {        String key = keyOf(url);
         Entry e = index.get(key);
         if (e == null) return null;
         Path p = root.resolve(e.file);
@@ -150,7 +170,8 @@ public final class DiskCache {
         }
 
         String key = keyOf(url);
-        String rel = "data/" + key.substring(0, 2) + "/" + key.substring(2, 4) + "/" + key + ".bin";
+        String ext = extensionOf(data);
+        String rel = "data/" + key.substring(0, 2) + "/" + key.substring(2, 4) + "/" + key + "." + ext;
         Path target = root.resolve(rel);
         Path tmp = dataDir.resolve(key + ".tmp");
         try {
@@ -173,6 +194,12 @@ public final class DiskCache {
         index.put(key, e);
         dirty = true;
         return true;
+    }
+
+    /** 按魔数判断扩展名；识别不了就退回 bin（内容是原图，改名即可打开）。 */
+    private static String extensionOf(byte[] data) {
+        String ext = com.imagerelay.net.MediaIds.extensionOf(data);
+        return ext == null ? "bin" : ext;
     }
 
     /** TTL + 配额清理，返回删除条数。 */

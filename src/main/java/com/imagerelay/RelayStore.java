@@ -549,7 +549,7 @@ public final class RelayStore {
         Long last = cd.get(type);
         if (last != null && now - last < cfg.noticeCooldownSeconds * 1000L) return;
         cd.put(type, now);
-        player.sendSystemMessage(Component.literal("[图片缓存] " + message).withStyle(ChatFormatting.RED));
+        player.sendSystemMessage(Component.literal("[图传] " + message).withStyle(ChatFormatting.RED));
     }
 
     public void onPlayerQuit(UUID uuid) {

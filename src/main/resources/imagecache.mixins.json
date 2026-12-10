@@ -6,7 +6,9 @@
   "client": [
     "ChatImageClientAdapterMixin",
     "FileImageHandlerMixin",
-    "ChatSendMixin"
+    "ChatSendMixin",
+    "TextChatMixin",
+    "DropMixin"
   ],
   "injectors": {
     "defaultRequire": 0

@@ -6,12 +6,12 @@ import java.nio.file.Path;
 import java.util.Comparator;
 
 /**
- * 统一的目录布局（小写，兼容 Linux 大小写敏感）：
+ * 统一目录布局（小写，兼容 Linux 大小写敏感）：
  *
  * <pre>
- * &lt;game dir&gt;/imagetransfer/media   服务端内容库
- * &lt;game dir&gt;/imagetransfer/relay   旧 ChatImage 兼容中转
- * &lt;game dir&gt;/imagetransfer/cache   客户端磁盘缓存
+ * &lt;game dir&gt;/imagetransfer/server/media   服务端内容库
+ * &lt;game dir&gt;/imagetransfer/server/relay   旧 ChatImage 兼容中转
+ * &lt;game dir&gt;/imagetransfer/client/cache   客户端磁盘缓存
  * </pre>
  */
 public final class Paths {
@@ -25,16 +25,32 @@ public final class Paths {
         return gameDir.resolve(ROOT);
     }
 
+    public static Path serverRoot(Path gameDir) {
+        return root(gameDir).resolve("server");
+    }
+
     public static Path media(Path gameDir) {
-        return root(gameDir).resolve("media");
+        return serverRoot(gameDir).resolve("media");
     }
 
     public static Path relay(Path gameDir) {
-        return root(gameDir).resolve("relay");
+        return serverRoot(gameDir).resolve("relay");
     }
 
     public static Path clientCache(Path gameDir) {
-        return root(gameDir).resolve("cache");
+        return root(gameDir).resolve("client").resolve("cache");
+    }
+
+    /** 0.4.0 → 0.4.1 的目录迁移：老的平铺目录搬到 server/ 与 client/ 下。 */
+    public static void migrateLayout(Path gameDir) {
+        Path root = root(gameDir);
+        migrateIfNeeded(gameDir.resolve("image-relay"), serverRoot(gameDir).resolve("relay"));
+        migrateIfNeeded(gameDir.resolve("image-relay-media"), serverRoot(gameDir).resolve("media"));
+        migrateIfNeeded(gameDir.resolve("image-cache"), clientCache(gameDir));
+        // 0.4.0 的平铺布局
+        migrateIfNeeded(root.resolve("media"), serverRoot(gameDir).resolve("media"));
+        migrateIfNeeded(root.resolve("relay"), serverRoot(gameDir).resolve("relay"));
+        migrateIfNeeded(root.resolve("cache"), clientCache(gameDir));
     }
 
     /**
@@ -43,6 +59,7 @@ public final class Paths {
      */
     public static void migrateIfNeeded(Path oldDir, Path newDir) {
         if (oldDir == null || newDir == null) return;
+        if (oldDir.toAbsolutePath().normalize().equals(newDir.toAbsolutePath().normalize())) return;
         boolean oldExists = Files.isDirectory(oldDir);
         boolean newExists = Files.exists(newDir);
         if (!oldExists) return;

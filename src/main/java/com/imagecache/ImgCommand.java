@@ -26,7 +26,7 @@ public final class ImgCommand {
                                 raw = raw.substring(1, raw.length() - 1);
                             }
                             Path file = Path.of(raw);
-                            ctx.getSource().sendFeedback(Component.literal("[图片缓存] 上传中… " + file.getFileName()));
+                            ctx.getSource().sendFeedback(Component.literal("[图传] 上传中… " + file.getFileName()));
                             MediaTransfer.upload(file, ImgCommand::finish);
                             return 1;
                         })));
@@ -37,11 +37,11 @@ public final class ImgCommand {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
         if (!MediaIds.isSafeId(result)) {
-            player.displayClientMessage(Component.literal("[图片缓存] 上传失败: " + result).withStyle(ChatFormatting.RED), false);
+            player.displayClientMessage(Component.literal("[图传] 上传失败: " + result).withStyle(ChatFormatting.RED), false);
             return;
         }
         String text = "[[CICode,url=" + MediaIds.urlFor(result) + ",name=图片]]";
         player.connection.sendChat(text);
-        player.displayClientMessage(Component.literal("[图片缓存] 已发送 " + result.substring(0, 8) + "…").withStyle(ChatFormatting.GREEN), false);
+        player.displayClientMessage(Component.literal("[图传] 已发送 " + result.substring(0, 8) + "…").withStyle(ChatFormatting.GREEN), false);
     }
 }

@@ -28,6 +28,12 @@ public final class RelayConfig {
 
     // ---- 带宽（服务器出站）----
     public int serverToClientKbps = 1024;
+    /** 媒体下载总出口上限（Kbps），0 = 不限。 */
+    public int mediaKbpsTotal = 2048;
+    /** 单个观看者上限（Kbps），0 = 不限。 */
+    public int mediaKbpsPerViewer = 512;
+    /** 自动重载检查间隔（秒）；0 = 关闭，只用手动命令。 */
+    public int autoReloadSeconds = 0;
     public int perPlayerTotalKbps = 2048;
     public int globalKbps = 16384;
     public int chunkBytes = 16384;
@@ -118,6 +124,9 @@ public final class RelayConfig {
                     case "ttlDays" -> ttlDays = integer(v, ttlDays);
                     case "maxChunksPerImage" -> maxChunksPerImage = integer(v, maxChunksPerImage);
                     case "serverToClientKbps" -> serverToClientKbps = integer(v, serverToClientKbps);
+                    case "mediaKbpsTotal" -> mediaKbpsTotal = integer(v, mediaKbpsTotal);
+                    case "mediaKbpsPerViewer" -> mediaKbpsPerViewer = integer(v, mediaKbpsPerViewer);
+                    case "autoReloadSeconds" -> autoReloadSeconds = integer(v, autoReloadSeconds);
                     case "perPlayerTotalKbps" -> perPlayerTotalKbps = integer(v, perPlayerTotalKbps);
                     case "globalKbps" -> globalKbps = integer(v, globalKbps);
                     case "chunkBytes" -> chunkBytes = integer(v, chunkBytes);
@@ -156,6 +165,9 @@ public final class RelayConfig {
         ttlDays = clamp(ttlDays, 1, 3650);
         maxChunksPerImage = clamp(maxChunksPerImage, 1, 8192);
         serverToClientKbps = clamp(serverToClientKbps, 0, 1_000_000);
+        mediaKbpsTotal = clamp(mediaKbpsTotal, 0, 1_000_000);
+        mediaKbpsPerViewer = clamp(mediaKbpsPerViewer, 0, 1_000_000);
+        autoReloadSeconds = clamp(autoReloadSeconds, 0, 3600);
         perPlayerTotalKbps = clamp(perPlayerTotalKbps, 0, 1_000_000);
         globalKbps = clamp(globalKbps, 0, 10_000_000);
         chunkBytes = clamp(chunkBytes, 3000, 24000);
@@ -203,6 +215,12 @@ public final class RelayConfig {
         sb.append("perPlayerTotalKbps = ").append(perPlayerTotalKbps).append('\n');
         sb.append("# 全服出站总上限，单位 Kbps；0 = 不限制\n");
         sb.append("globalKbps = ").append(globalKbps).append('\n');
+        sb.append("# 新媒体下载的总出口上限，单位 Kbps；0 = 不限\n");
+        sb.append("mediaKbpsTotal = ").append(mediaKbpsTotal).append('\n');
+        sb.append("# 新媒体下载的单人上限，单位 Kbps；0 = 不限\n");
+        sb.append("mediaKbpsPerViewer = ").append(mediaKbpsPerViewer).append('\n');
+        sb.append("# 自动重载检查间隔（秒），0 = 只用手动命令\n");
+        sb.append("autoReloadSeconds = ").append(autoReloadSeconds).append('\n');
         sb.append("# 单块原始字节数，单位 字节（自动取 3 的倍数，base64 后约 ×1.33）\n");
         sb.append("chunkBytes = ").append(chunkBytes).append('\n');
         sb.append("# 慢启动：先发 1 块让客户端立刻显示进度\n");

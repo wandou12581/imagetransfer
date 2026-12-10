@@ -25,9 +25,23 @@ public final class CacheConfig {
     /** 单张图片上限，单位 MB（超过就不缓存）。 */
     public int maxFileMB = 32;
     /** 缓存目录（相对游戏目录）。 */
-    public String cachePath = "imagetransfer/cache";
+    public String cachePath = "imagetransfer/client/cache";
     /** 磁盘剩余空间低于这个值时停止写入，单位 GB。 */
     public int minFreeDiskGB = 2;
+    /** 文本模式按钮超时，单位 秒；0 = 不限时。 */
+    public int textModeTimeoutSeconds = 15;
+    /** 超时后的动作：reject（默认）| accept。 */
+    public String textModeTimeoutAction = "reject";
+    /** 自动重载检查间隔（秒）；0 = 关闭，只用手动命令。 */
+    public int autoReloadSeconds = 0;
+    /** 发图时是否顺带生成预览。 */
+    public boolean previewEnabled = true;
+    /** 预览最长边（像素）。 */
+    public int previewMaxEdge = 1280;
+    /** 预览 JPEG 质量 1-100。 */
+    public int previewQuality = 80;
+    /** 原图小于这个 KB 时不生成预览。 */
+    public int previewMinKB = 100;
 
     public long maxBytes() {
         return (long) maxTotalGB * 1024L * 1024L * 1024L;
@@ -57,6 +71,13 @@ public final class CacheConfig {
                         case "maxFileMB" -> c.maxFileMB = integer(v, c.maxFileMB);
                         case "cachePath" -> c.cachePath = v;
                         case "minFreeDiskGB" -> c.minFreeDiskGB = integer(v, c.minFreeDiskGB);
+                        case "textModeTimeoutSeconds" -> c.textModeTimeoutSeconds = integer(v, c.textModeTimeoutSeconds);
+                        case "textModeTimeoutAction" -> c.textModeTimeoutAction = v;
+                        case "autoReloadSeconds" -> c.autoReloadSeconds = integer(v, c.autoReloadSeconds);
+                        case "previewEnabled" -> c.previewEnabled = bool(v, c.previewEnabled);
+                        case "previewMaxEdge" -> c.previewMaxEdge = integer(v, c.previewMaxEdge);
+                        case "previewQuality" -> c.previewQuality = integer(v, c.previewQuality);
+                        case "previewMinKB" -> c.previewMinKB = integer(v, c.previewMinKB);
                         default -> ImageCacheMod.LOGGER.warn("[ImageCache] 未知配置项 {} = {}", k, v);
                     }
                 }
@@ -64,9 +85,19 @@ public final class CacheConfig {
                 ImageCacheMod.LOGGER.warn("[ImageCache] 读取配置失败，使用默认值: {}", e.getMessage());
             }
         }
+        c.normalize();
         c.clamp();
         c.write(file);
         return c;
+    }
+
+    /** 0.3/0.4.0 的旧默认缓存路径统一改到新布局，避免旧配置把缓存写回旧目录。 */
+    private void normalize() {
+        String v = cachePath == null ? "" : cachePath.replace('\\', '/').trim();
+        if (v.equals("image-cache") || v.equals("imagetransfer/cache") || v.isEmpty()) {
+            cachePath = "imagetransfer/client/cache";
+            ImageCacheMod.LOGGER.info("[ImageCache] 缓存目录已迁移到新默认值 {}", cachePath);
+        }
     }
 
     private void clamp() {
@@ -74,6 +105,12 @@ public final class CacheConfig {
         ttlDays = Math.max(1, Math.min(3650, ttlDays));
         maxFileMB = Math.max(1, Math.min(512, maxFileMB));
         minFreeDiskGB = Math.max(0, Math.min(1024, minFreeDiskGB));
+        textModeTimeoutSeconds = Math.max(0, Math.min(300, textModeTimeoutSeconds));
+        textModeTimeoutAction = "accept".equalsIgnoreCase(textModeTimeoutAction) ? "accept" : "reject";
+        autoReloadSeconds = Math.max(0, Math.min(3600, autoReloadSeconds));
+        previewMaxEdge = Math.max(64, Math.min(4096, previewMaxEdge));
+        previewQuality = Math.max(10, Math.min(100, previewQuality));
+        previewMinKB = Math.max(0, Math.min(65536, previewMinKB));
     }
 
     public void write(Path file) {
@@ -101,6 +138,26 @@ public final class CacheConfig {
         lines.add("maxFileMB = " + maxFileMB);
         lines.add("# 剩余空间低于此值时停止写入，单位 GB");
         lines.add("minFreeDiskGB = " + minFreeDiskGB);
+        lines.add("");
+        lines.add("# 文本模式按钮超时，单位 秒；0 = 不限时");
+        lines.add("textModeTimeoutSeconds = " + textModeTimeoutSeconds);
+        lines.add("# 超时后的动作：reject（默认）| accept");
+        lines.add("textModeTimeoutAction = " + textModeTimeoutAction);
+        lines.add("# 自动重载检查间隔（秒），0 = 只用手动命令 /imagerelay client reload");
+        lines.add("autoReloadSeconds = " + autoReloadSeconds);
+        lines.add("");
+        lines.add("# 发图时是否顺带生成预览");
+        lines.add("previewEnabled = " + previewEnabled);
+        lines.add("# 预览最长边（像素）");
+        lines.add("previewMaxEdge = " + previewMaxEdge);
+        lines.add("# 预览 JPEG 质量 1-100");
+        lines.add("previewQuality = " + previewQuality);
+        lines.add("# 原图小于这个 KB 时不生成预览");
+        lines.add("previewMinKB = " + previewMinKB);
+        lines.add("");
+        lines.add("# [预留] 外接图床；以后实现，目前不生效");
+        lines.add("# imageHost.enabled = false");
+        lines.add("# imageHost.baseUrl = https://example.com/images");
         try {
             Path parent = file.getParent();
             if (parent != null) Files.createDirectories(parent);

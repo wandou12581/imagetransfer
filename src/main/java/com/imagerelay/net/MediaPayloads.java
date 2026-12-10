@@ -29,15 +29,19 @@ public final class MediaPayloads {
         return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(MOD_ID, path));
     }
 
-    public record UploadStart(UUID uploadId, String name, int totalBytes) implements CustomPacketPayload {
+    public record UploadStart(UUID uploadId, String name, int totalBytes, boolean preview, String parentId)
+            implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<UploadStart> TYPE = mediaType("media_upload_start");
         public static final StreamCodec<RegistryFriendlyByteBuf, UploadStart> CODEC = StreamCodec.of(
                 (buf, p) -> {
                     buf.writeUUID(p.uploadId());
                     buf.writeUtf(p.name() == null ? "" : p.name(), 128);
                     buf.writeInt(p.totalBytes());
+                    buf.writeBoolean(p.preview());
+                    buf.writeUtf(p.parentId() == null ? "" : p.parentId(), 128);
                 },
-                buf -> new UploadStart(buf.readUUID(), buf.readUtf(128), buf.readInt()));
+                buf -> new UploadStart(buf.readUUID(), buf.readUtf(128), buf.readInt(),
+                        buf.readBoolean(), buf.readUtf(128)));
 
         @Override
         public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -101,6 +105,19 @@ public final class MediaPayloads {
         }
     }
 
+    /** 只取预览；没有预览时服务端回 Missing，客户端回落原图。 */
+    public record PreviewRequest(String mediaId) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<PreviewRequest> TYPE = mediaType("media_preview");
+        public static final StreamCodec<RegistryFriendlyByteBuf, PreviewRequest> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128),
+                buf -> new PreviewRequest(buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public record Data(String mediaId, int offset, int totalBytes, byte[] data) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<Data> TYPE = mediaType("media_data");
         public static final StreamCodec<RegistryFriendlyByteBuf, Data> CODEC = StreamCodec.of(
@@ -131,13 +148,81 @@ public final class MediaPayloads {
         }
     }
 
+    /** 下载开始前的一次性元信息：大小 + 单人限速，供客户端估时。 */
+    public record MediaMeta(String mediaId, int totalBytes, int kbpsPerViewer, boolean preview)
+            implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<MediaMeta> TYPE = mediaType("media_meta");
+        public static final StreamCodec<RegistryFriendlyByteBuf, MediaMeta> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128);
+                    buf.writeInt(p.totalBytes());
+                    buf.writeInt(p.kbpsPerViewer());
+                    buf.writeBoolean(p.preview());
+                },
+                buf -> new MediaMeta(buf.readUtf(128), buf.readInt(), buf.readInt(), buf.readBoolean()));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：通知客户端重载自己的 client.conf（由 /imagerelay client reload 触发）。 */
+    public record ClientReload() implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<ClientReload> TYPE = mediaType("client_reload");
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClientReload> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                },
+                buf -> new ClientReload());
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：服务端转发 /imagerelay client set，让客户端改自己的配置。 */
+    public record ClientConfigSet(String key, int value) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<ClientConfigSet> TYPE = mediaType("client_config_set");
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClientConfigSet> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.key() == null ? "" : p.key(), 64);
+                    buf.writeInt(p.value());
+                },
+                buf -> new ClientConfigSet(buf.readUtf(64), buf.readInt()));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：请求客户端列出它可修改的配置（/imagerelay client list）。 */
+    public record ClientConfigList() implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<ClientConfigList> TYPE = mediaType("client_config_list");
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClientConfigList> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                },
+                buf -> new ClientConfigList());
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void registerCodecs() {
         PayloadTypeRegistry.playC2S().register(UploadStart.TYPE, UploadStart.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadChunk.TYPE, UploadChunk.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadFinish.TYPE, UploadFinish.CODEC);
         PayloadTypeRegistry.playC2S().register(Fetch.TYPE, Fetch.CODEC);
+        PayloadTypeRegistry.playC2S().register(PreviewRequest.TYPE, PreviewRequest.CODEC);
         PayloadTypeRegistry.playS2C().register(UploadResult.TYPE, UploadResult.CODEC);
         PayloadTypeRegistry.playS2C().register(Data.TYPE, Data.CODEC);
         PayloadTypeRegistry.playS2C().register(Missing.TYPE, Missing.CODEC);
+        PayloadTypeRegistry.playS2C().register(MediaMeta.TYPE, MediaMeta.CODEC);
+        PayloadTypeRegistry.playS2C().register(ClientReload.TYPE, ClientReload.CODEC);
+        PayloadTypeRegistry.playS2C().register(ClientConfigSet.TYPE, ClientConfigSet.CODEC);
+        PayloadTypeRegistry.playS2C().register(ClientConfigList.TYPE, ClientConfigList.CODEC);
     }
 }
