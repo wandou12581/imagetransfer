@@ -49,6 +49,22 @@ public final class ClientCommands {
                                                     StringArgumentType.getString(ctx, "token"));
                                             return 1;
                                         }))))
+                .then(ClientCommandManager.literal("shot").executes(ctx -> {
+                    ScreenshotLink.sendLast();
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("skin")
+                        .then(ClientCommandManager.argument("token", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    SkinPrompt.useSkin(StringArgumentType.getString(ctx, "token"));
+                                    return 1;
+                                })))
+                .then(ClientCommandManager.literal("image")
+                        .then(ClientCommandManager.argument("token", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    SkinPrompt.useImage(StringArgumentType.getString(ctx, "token"));
+                                    return 1;
+                                })))
                 .then(ClientCommandManager.literal("reject")
                         .then(ClientCommandManager.argument("id", StringArgumentType.word())
                                 .then(ClientCommandManager.argument("token", StringArgumentType.word())
@@ -203,7 +219,8 @@ public final class ClientCommands {
                 .then(ClientCommandManager.literal("client")
                         .then(ClientCommandManager.literal("reload").executes(ctx -> {
                             String msg = ImageCacheMod.reloadConfig();
-                            ctx.getSource().sendFeedback(net.minecraft.network.chat.Component.literal("[图传] " + msg));
+                            ctx.getSource().sendFeedback(ChatPrefix.of()
+                    .append(net.minecraft.network.chat.Component.literal(msg)));
                             return 1;
                         }))));
     }

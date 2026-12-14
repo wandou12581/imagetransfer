@@ -42,6 +42,13 @@ public final class ChatRewrite {
         }
         if (need.isEmpty()) return false;
 
+        if (need.size() == 1) {
+            Path only = Path.of(need.get(0).path());
+            if (SkinPrompt.maybe(only, () -> uploadAll(listener, message, need, 0, new HashMap<>()))) {
+                return true;
+            }
+        }
+
         uploadAll(listener, message, need, 0, new HashMap<>());
         return true;
     }
@@ -67,7 +74,8 @@ public final class ChatRewrite {
         PathScanner.Hit hit = hits.get(index);
         if (mc.player != null) {
             mc.player.displayClientMessage(
-                    Component.literal("[图传] 上传中 " + (index + 1) + "/" + hits.size() + " …"), true);
+                    ChatPrefix.of().append(Component.literal("上传中 " + (index + 1) + "/" + hits.size() + " …")
+                            .withStyle(ChatFormatting.YELLOW)), true);
         }
         MediaTransfer.upload(Path.of(hit.path()), result -> {
             if (!MediaIds.isSafeId(result)) {
@@ -103,7 +111,8 @@ public final class ChatRewrite {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
             mc.player.displayClientMessage(
-                    Component.literal("[图传] " + reason + "，本条消息未发送").withStyle(ChatFormatting.RED), false);
+                    ChatPrefix.of().append(Component.literal(reason + "，本条消息未发送")
+                            .withStyle(ChatFormatting.RED)), false);
         }
     }
 

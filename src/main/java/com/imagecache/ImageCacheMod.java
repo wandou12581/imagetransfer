@@ -80,6 +80,7 @@ public class ImageCacheMod implements ClientModInitializer {
                 Handled.tick();
                 MediaTransfer.tick();
                 Selftest.tick();
+                SkinPrompt.tick();
                 autoReloadCheck();
             }
             if (ticks % 600 == 0 && CONFIG.enabled) {
@@ -104,6 +105,8 @@ public class ImageCacheMod implements ClientModInitializer {
                 (payload, context) -> MediaTransfer.onMissing(payload));
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.MediaMeta.TYPE,
                 (payload, context) -> MediaTransfer.onMeta(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientUpload.TYPE,
+                (payload, context) -> ImgCommand.uploadPath(payload.path()));
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientConfigList.TYPE,
                 (payload, context) -> printClientConfigList());
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientConfigSet.TYPE,
@@ -112,7 +115,7 @@ public class ImageCacheMod implements ClientModInitializer {
                     var player = net.minecraft.client.Minecraft.getInstance().player;
                     if (player != null) {
                         player.displayClientMessage(
-                                net.minecraft.network.chat.Component.literal("[图传] " + msg), false);
+                                ChatPrefix.of().append(net.minecraft.network.chat.Component.literal(msg)), false);
                     }
                 });
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientReload.TYPE,
@@ -121,15 +124,13 @@ public class ImageCacheMod implements ClientModInitializer {
                     var player = net.minecraft.client.Minecraft.getInstance().player;
                     if (player != null) {
                         player.displayClientMessage(
-                                net.minecraft.network.chat.Component.literal("[图传] " + msg), false);
+                                ChatPrefix.of().append(net.minecraft.network.chat.Component.literal(msg)), false);
                     }
                 });
 
         net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess) -> {
-                    ImgCommand.register(dispatcher);
                     ClientCommands.register(dispatcher);
-
                 });
 
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register(
@@ -243,7 +244,8 @@ public class ImageCacheMod implements ClientModInitializer {
     public static void printClientConfigList() {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(net.minecraft.network.chat.Component.literal("[图传] 可修改的配置："), false);
+        player.displayClientMessage(ChatPrefix.of().append(
+                net.minecraft.network.chat.Component.literal("可修改的配置：")), false);
         for (String key : CLIENT_KEY_ORDER.stream().sorted().toList()) {
             player.displayClientMessage(net.minecraft.network.chat.Component.literal(
                     "  " + CLIENT_NAMES.getOrDefault(key, key) + " (" + key + ") = " + readClientValue(key)), false);

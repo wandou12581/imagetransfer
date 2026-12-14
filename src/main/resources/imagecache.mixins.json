@@ -8,6 +8,8 @@
     "FileImageHandlerMixin",
     "ChatSendMixin",
     "TextChatMixin",
+    "ScreenshotMixin",
+    "ChatMessageMixin",
     "DropMixin"
   ],
   "injectors": {

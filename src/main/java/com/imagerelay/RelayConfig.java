@@ -61,6 +61,15 @@ public final class RelayConfig {
     public int pinMaxTotalMB = 256;
     public boolean pinOnlyForOps = false;
 
+    // ---- 皮肤 ----
+    public boolean skinEnabled = true;
+    public int skinMaxKB = 512;
+    public int skinUploadCooldownSeconds = 10;
+    public int skinTokenMinutes = 10;
+    public int skinTtlDays = 0;
+    public int skinMaxTotalMB = 64;
+    public int skinMaxPerPlayer = 10;
+
     // ---- 日志 ----
     public String logLevel = "info";
     public boolean logRejectedUploads = true;
@@ -78,6 +87,14 @@ public final class RelayConfig {
 
     public long pinMaxBytes() {
         return (long) pinMaxTotalMB * 1024L * 1024L;
+    }
+
+    public long skinMaxBytes() {
+        return (long) skinMaxKB * 1024L;
+    }
+
+    public long skinTtlMillis() {
+        return (long) skinTtlDays * 24L * 3600L * 1000L;
     }
 
     public long ttlMillis() {
@@ -151,6 +168,13 @@ public final class RelayConfig {
                     case "pinnedNameMaxLen" -> pinnedNameMaxLen = integer(v, pinnedNameMaxLen);
                     case "pinMaxTotalMB" -> pinMaxTotalMB = integer(v, pinMaxTotalMB);
                     case "pinOnlyForOps" -> pinOnlyForOps = bool(v, pinOnlyForOps);
+                    case "skinEnabled" -> skinEnabled = bool(v, skinEnabled);
+                    case "skinMaxKB" -> skinMaxKB = integer(v, skinMaxKB);
+                    case "skinUploadCooldownSeconds" -> skinUploadCooldownSeconds = integer(v, skinUploadCooldownSeconds);
+                    case "skinTokenMinutes" -> skinTokenMinutes = integer(v, skinTokenMinutes);
+                    case "skinTtlDays" -> skinTtlDays = integer(v, skinTtlDays);
+                    case "skinMaxTotalMB" -> skinMaxTotalMB = integer(v, skinMaxTotalMB);
+                    case "skinMaxPerPlayer" -> skinMaxPerPlayer = integer(v, skinMaxPerPlayer);
                     case "logLevel" -> logLevel = v;
                     case "logRejectedUploads" -> logRejectedUploads = bool(v, logRejectedUploads);
                     default -> unknown.put(k, v);
@@ -178,6 +202,12 @@ public final class RelayConfig {
         noticeCooldownSeconds = clamp(noticeCooldownSeconds, 0, 3600);
         pinnedNameMaxLen = clamp(pinnedNameMaxLen, 8, 200);
         pinMaxTotalMB = clamp(pinMaxTotalMB, 0, 4096);
+        skinMaxKB = clamp(skinMaxKB, 16, 2048);
+        skinUploadCooldownSeconds = clamp(skinUploadCooldownSeconds, 0, 600);
+        skinTokenMinutes = clamp(skinTokenMinutes, 1, 120);
+        skinTtlDays = clamp(skinTtlDays, 0, 3650);
+        skinMaxTotalMB = clamp(skinMaxTotalMB, 0, 4096);
+        skinMaxPerPlayer = clamp(skinMaxPerPlayer, 1, 500);
     }
 
     public void write(Path file) {
@@ -257,6 +287,22 @@ public final class RelayConfig {
         sb.append("pinMaxTotalMB = ").append(pinMaxTotalMB).append('\n');
         sb.append("# 仅 OP 的图片自动 pin；false = 所有人都自动 pin（有滥用风险）\n");
         sb.append("pinOnlyForOps = ").append(pinOnlyForOps).append("\n\n");
+
+        sb.append("# ---------- 皮肤 ----------\n");
+        sb.append("# 皮肤识别/上传/切换总开关\n");
+        sb.append("skinEnabled = ").append(skinEnabled).append('\n');
+        sb.append("# 皮肤文件上限，单位 KB\n");
+        sb.append("skinMaxKB = ").append(skinMaxKB).append('\n');
+        sb.append("# 每玩家上传冷却，单位 秒；0 = 不限制\n");
+        sb.append("skinUploadCooldownSeconds = ").append(skinUploadCooldownSeconds).append('\n');
+        sb.append("# 皮肤切换链接有效期，单位 分钟\n");
+        sb.append("skinTokenMinutes = ").append(skinTokenMinutes).append('\n');
+        sb.append("# 皮肤文件保留天数；0 = 永久保留\n");
+        sb.append("skinTtlDays = ").append(skinTtlDays).append('\n');
+        sb.append("# 皮肤文件总容量上限，单位 MB；0 = 不限\n");
+        sb.append("skinMaxTotalMB = ").append(skinMaxTotalMB).append('\n');
+        sb.append("# 每人最多保留的皮肤数\n");
+        sb.append("skinMaxPerPlayer = ").append(skinMaxPerPlayer).append('\n');
 
         sb.append("# ---------- 日志 ----------\n");
         sb.append("logLevel = ").append(logLevel).append('\n');

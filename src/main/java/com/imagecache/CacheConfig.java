@@ -36,6 +36,8 @@ public final class CacheConfig {
     public int autoReloadSeconds = 0;
     /** 发图时是否顺带生成预览。 */
     public boolean previewEnabled = true;
+    /** 客户端是否识别 64×64/128×128 的皮肤并发起提示。 */
+    public boolean skinDetectEnabled = true;
     /** 预览最长边（像素）。 */
     public int previewMaxEdge = 1280;
     /** 预览 JPEG 质量 1-100。 */
@@ -75,6 +77,7 @@ public final class CacheConfig {
                         case "textModeTimeoutAction" -> c.textModeTimeoutAction = v;
                         case "autoReloadSeconds" -> c.autoReloadSeconds = integer(v, c.autoReloadSeconds);
                         case "previewEnabled" -> c.previewEnabled = bool(v, c.previewEnabled);
+                    case "skinDetectEnabled" -> c.skinDetectEnabled = bool(v, c.skinDetectEnabled);
                         case "previewMaxEdge" -> c.previewMaxEdge = integer(v, c.previewMaxEdge);
                         case "previewQuality" -> c.previewQuality = integer(v, c.previewQuality);
                         case "previewMinKB" -> c.previewMinKB = integer(v, c.previewMinKB);
@@ -148,6 +151,8 @@ public final class CacheConfig {
         lines.add("");
         lines.add("# 发图时是否顺带生成预览");
         lines.add("previewEnabled = " + previewEnabled);
+        lines.add("# 客户端是否识别 64×64/128×128 皮肤并提示（false=一律按普通图片）");
+        lines.add("skinDetectEnabled = " + skinDetectEnabled);
         lines.add("# 预览最长边（像素）");
         lines.add("previewMaxEdge = " + previewMaxEdge);
         lines.add("# 预览 JPEG 质量 1-100");

@@ -211,12 +211,42 @@ public final class MediaPayloads {
         }
     }
 
+    /** S2C：让客户端上传指定本地路径的图片（/imagetransfer upload <path>）。 */
+    public record ClientUpload(String path) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<ClientUpload> TYPE = mediaType("client_upload");
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClientUpload> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeUtf(p.path() == null ? "" : p.path(), 512),
+                buf -> new ClientUpload(buf.readUtf(512)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：上传一张皮肤（PNG 字节，单包发送）。 */
+    public record SkinUpload(String name, byte[] data) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<SkinUpload> TYPE = mediaType("skin_upload");
+        public static final StreamCodec<RegistryFriendlyByteBuf, SkinUpload> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.name() == null ? "skin.png" : p.name(), 128);
+                    buf.writeByteArray(p.data() == null ? new byte[0] : p.data());
+                },
+                buf -> new SkinUpload(buf.readUtf(128), buf.readByteArray(1024 * 1024)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void registerCodecs() {
         PayloadTypeRegistry.playC2S().register(UploadStart.TYPE, UploadStart.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadChunk.TYPE, UploadChunk.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadFinish.TYPE, UploadFinish.CODEC);
         PayloadTypeRegistry.playC2S().register(Fetch.TYPE, Fetch.CODEC);
         PayloadTypeRegistry.playC2S().register(PreviewRequest.TYPE, PreviewRequest.CODEC);
+        PayloadTypeRegistry.playC2S().register(SkinUpload.TYPE, SkinUpload.CODEC);
         PayloadTypeRegistry.playS2C().register(UploadResult.TYPE, UploadResult.CODEC);
         PayloadTypeRegistry.playS2C().register(Data.TYPE, Data.CODEC);
         PayloadTypeRegistry.playS2C().register(Missing.TYPE, Missing.CODEC);
@@ -224,5 +254,6 @@ public final class MediaPayloads {
         PayloadTypeRegistry.playS2C().register(ClientReload.TYPE, ClientReload.CODEC);
         PayloadTypeRegistry.playS2C().register(ClientConfigSet.TYPE, ClientConfigSet.CODEC);
         PayloadTypeRegistry.playS2C().register(ClientConfigList.TYPE, ClientConfigList.CODEC);
+        PayloadTypeRegistry.playS2C().register(ClientUpload.TYPE, ClientUpload.CODEC);
     }
 }

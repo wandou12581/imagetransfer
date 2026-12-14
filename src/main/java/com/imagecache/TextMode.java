@@ -44,7 +44,7 @@ public final class TextMode {
             String id = MediaIds.idOf(m.group(1));
             if (OwnImages.contains(id)) {
                 out.append(Component.literal("[图片 " + id.substring(0, 8) + "（你发送的）]")
-                        .withStyle(ChatFormatting.DARK_GRAY));
+                        .withStyle(ChatFormatting.AQUA));
             } else {
                 String token = Long.toHexString(SEQ.incrementAndGet()) + Integer.toHexString((int) (Math.random() * 0xFFFF));
                 Handled.track(token, id);
@@ -104,8 +104,9 @@ public final class TextMode {
     public static void reportErrorWithRetry(String id, String token, String why, String command) {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        MutableComponent line = Component.literal("[图传] 下载失败 " + id.substring(0, 8) + "：" + why + " ")
-                .withStyle(ChatFormatting.RED);
+        MutableComponent line = ChatPrefix.of()
+                .append(Component.literal("下载失败 " + id.substring(0, 8) + "：" + why + " ")
+                        .withStyle(ChatFormatting.RED));
         line.append(Component.literal("[重试]").withStyle(Style.EMPTY
                 .withColor(ChatFormatting.GREEN)
                 .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
@@ -120,7 +121,7 @@ public final class TextMode {
         if (player == null) return;
         Path folder = file.getParent();
         String what = preview ? "预览" : "原图";
-        MutableComponent line = Component.literal("[图传] ")
+        MutableComponent line = ChatPrefix.of()
                 .append(Component.literal(alreadyCached ? ("已缓存" + what + "：") : (what + "已下载至：")));
         // 显示时压缩路径，避免 ChatImage 把路径当图片再次解析；真实路径放在点击事件里
         line.append(Component.literal(shortPath(file.toString())).withStyle(Style.EMPTY
@@ -139,15 +140,16 @@ public final class TextMode {
 
     public static void reportRejected(String id) {        var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 已拒收 " + id.substring(0, 8))
-                .withStyle(ChatFormatting.GRAY), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("已拒收 " + id.substring(0, 8)).withStyle(ChatFormatting.GRAY)), false);
     }
 
     /** ChatImage 模式下“原图下载完成”的消息：前缀 + CICode（由 ChatImage 渲染成图片）+ 复制路径。 */
     public static void reportOriginalRendered(Path file, String codeUrl) {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        MutableComponent line = Component.literal("[图传] 原图下载完成：").withStyle(ChatFormatting.GRAY);
+        MutableComponent line = ChatPrefix.of()
+                .append(Component.literal("原图下载完成：").withStyle(ChatFormatting.GRAY));
         line.append(Component.literal("[[CICode,url=" + codeUrl + "]]"));
         line.append(Component.literal(" "));
         line.append(Component.literal("[复制路径]").withStyle(Style.EMPTY
@@ -170,8 +172,9 @@ public final class TextMode {
         if (player == null) return;
         String what = preview ? "预览" : "原图";
         String hint = preview ? "" : "（原图较慢，请稍候）";
-        player.displayClientMessage(Component.literal("[图传] 正在下载" + what + " " + id.substring(0, 8) + "…" + hint)
-                .withStyle(ChatFormatting.YELLOW), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("正在下载" + what + " " + id.substring(0, 8) + "…" + hint)
+                        .withStyle(ChatFormatting.YELLOW)), false);
     }
 
     /** 原图开始下载时的估时提示（仅在多数秒时才显示）。 */
@@ -181,44 +184,45 @@ public final class TextMode {
         String size = bytes >= 1024 * 1024
                 ? String.format("%.1f MB", bytes / 1024.0 / 1024.0)
                 : (bytes / 1024) + " KB";
-        player.displayClientMessage(Component.literal(String.format(
-                        "[图传] 原图 %s，预计约 %.0f 秒", size, seconds))
-                .withStyle(ChatFormatting.YELLOW), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal(String.format("原图 %s，预计约 %.0f 秒", size, seconds))
+                        .withStyle(ChatFormatting.YELLOW)), false);
     }
 
     public static void reportBusy() {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 正在下载中，请稍候")
-                .withStyle(ChatFormatting.GRAY), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("正在下载中，请稍候").withStyle(ChatFormatting.GRAY)), false);
     }
 
     public static void reportRetrySoon() {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 稍后再试")
-                .withStyle(ChatFormatting.GRAY), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("稍后再试").withStyle(ChatFormatting.GRAY)), false);
     }
 
     public static void reportTimeout() {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 已超时")
-                .withStyle(ChatFormatting.GRAY), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("已超时").withStyle(ChatFormatting.GRAY)), false);
     }
 
     public static void reportDuplicate() {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 重复操作")
-                .withStyle(ChatFormatting.GRAY), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("重复操作").withStyle(ChatFormatting.GRAY)), false);
     }
 
     public static void reportError(String id, String why) {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
-        player.displayClientMessage(Component.literal("[图传] 下载失败 " + id.substring(0, 8) + "：" + why)
-                .withStyle(ChatFormatting.RED), false);
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("下载失败 " + id.substring(0, 8) + "：" + why)
+                        .withStyle(ChatFormatting.RED)), false);
     }
 
     /** 拖拽进来的多张图：逐个上传后直接发送（无 ChatImage 时使用）。 */
@@ -229,6 +233,7 @@ public final class TextMode {
             if (name.matches(".*\\.(png|jpg|jpeg|gif|webp|bmp)$")) images.add(p);
         }
         if (images.isEmpty()) return;
+        if (images.size() == 1 && SkinPrompt.maybe(images.get(0), () -> uploadNext(images, 0))) return;
         uploadNext(images, 0);
     }
 
@@ -238,8 +243,8 @@ public final class TextMode {
             if (!MediaIds.isSafeId(result)) {
                 var player = net.minecraft.client.Minecraft.getInstance().player;
                 if (player != null) {
-                    player.displayClientMessage(Component.literal("[图传] 上传失败：" + result)
-                            .withStyle(ChatFormatting.RED), false);
+                    player.displayClientMessage(ChatPrefix.of()
+                            .append(Component.literal("上传失败：" + result).withStyle(ChatFormatting.RED)), false);
                 }
                 return;
             }

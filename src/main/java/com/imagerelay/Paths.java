@@ -33,6 +33,10 @@ public final class Paths {
         return serverRoot(gameDir).resolve("media");
     }
 
+    public static Path skin(Path gameDir) {
+        return serverRoot(gameDir).resolve("skin");
+    }
+
     public static Path relay(Path gameDir) {
         return serverRoot(gameDir).resolve("relay");
     }

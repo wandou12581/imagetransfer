@@ -275,7 +275,8 @@ public final class MediaStore {
             } catch (Throwable ignored) {
                 continue;
             }
-            p.sendSystemMessage(Component.literal("[图传] 无法显示图片，请联系服主或管理员安装相应插件"));
+            p.sendSystemMessage(ChatPrefix.of().append(
+                    Component.literal("无法显示图片，请联系服主或管理员安装相应插件")));
         }
     }
 

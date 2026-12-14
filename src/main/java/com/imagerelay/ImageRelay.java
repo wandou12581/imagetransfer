@@ -33,6 +33,7 @@ public class ImageRelay implements ModInitializer {
     /** 旧的 ChatImage 兼容中转；装了 chatimage 服务端或主动关闭时为 null。 */
     public static RelayStore STORE;
     public static MediaStore MEDIA;
+    public static SkinStore SKINS;
     static TransferManager TRANSFERS;
 
     private static Path configPath;
@@ -57,6 +58,7 @@ public class ImageRelay implements ModInitializer {
 
         // ---- 媒体托管（自家协议，和 chatimage:* 不冲突，始终启用）----
         MEDIA = new MediaStore(CONFIG, gameDir);
+        SKINS = new SkinStore(CONFIG, gameDir);
         MediaPayloads.registerCodecs();
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadStart.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
@@ -77,6 +79,10 @@ public class ImageRelay implements ModInitializer {
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.PreviewRequest.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             run(context.server(), () -> MEDIA.onPreview(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.SkinUpload.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(context.server(), () -> onSkinUpload(player, payload));
         });
 
         // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
@@ -166,6 +172,7 @@ public class ImageRelay implements ModInitializer {
         if (STORE != null) STORE.setConfig(fresh);
         if (TRANSFERS != null) TRANSFERS.setConfig(fresh);
         if (MEDIA != null) MEDIA.setConfig(fresh);
+        if (SKINS != null) SKINS.setConfig(fresh);
         rememberConfigMtime();
         String extra = fresh.storagePath.equals(oldPath) ? "" : "（storagePath 已改动，需重启生效）";
         return String.format("配置已重载：mediaKbpsTotal %d→%d，perViewer %d→%d，maxImageMB=%d%s",
@@ -214,7 +221,12 @@ public class ImageRelay implements ModInitializer {
             java.util.Map.entry("globalKbps", "全服总限速(Kbps)"),
             java.util.Map.entry("chunkBytes", "分块字节数"),
             java.util.Map.entry("maxSendsPerMinute", "每分钟上传次数"),
-            java.util.Map.entry("concurrentUploadsPerPlayer", "每人并发上传数"));
+            java.util.Map.entry("concurrentUploadsPerPlayer", "每人并发上传数"),
+            java.util.Map.entry("skinMaxKB", "皮肤文件上限(KB)"),
+            java.util.Map.entry("skinUploadCooldownSeconds", "皮肤上传冷却(秒)"),
+            java.util.Map.entry("skinTokenMinutes", "皮肤切换有效期(分钟)"),
+            java.util.Map.entry("skinTtlDays", "皮肤保留天数"),
+            java.util.Map.entry("skinMaxTotalMB", "皮肤总容量上限(MB)"));
 
     public static final java.util.Map<String, String> CLIENT_KEY_NAMES = java.util.Map.of(
             "maxTotalGB", "缓存上限(GB)",
@@ -232,7 +244,9 @@ public class ImageRelay implements ModInitializer {
             "maxImageMB", "mediaKbpsTotal", "mediaKbpsPerViewer",
             "ttlDays", "maxTotalGB", "maxChunksPerImage",
             "serverToClientKbps", "perPlayerTotalKbps", "globalKbps",
-            "chunkBytes", "maxSendsPerMinute", "concurrentUploadsPerPlayer");
+            "chunkBytes", "maxSendsPerMinute", "concurrentUploadsPerPlayer",
+            "skinMaxKB", "skinUploadCooldownSeconds", "skinTokenMinutes",
+            "skinTtlDays", "skinMaxTotalMB");
 
     /** 修改一个服务端配置并立即生效（写盘 + 重新加载 + 下发调度器）。 */
     public static String setConfigValue(String key, int value) {
@@ -251,6 +265,11 @@ public class ImageRelay implements ModInitializer {
             case "chunkBytes" -> { old = c.chunkBytes; c.chunkBytes = value; }
             case "maxSendsPerMinute" -> { old = c.maxSendsPerMinute; c.maxSendsPerMinute = value; }
             case "concurrentUploadsPerPlayer" -> { old = c.concurrentUploadsPerPlayer; c.concurrentUploadsPerPlayer = value; }
+            case "skinMaxKB" -> { old = c.skinMaxKB; c.skinMaxKB = value; }
+            case "skinUploadCooldownSeconds" -> { old = c.skinUploadCooldownSeconds; c.skinUploadCooldownSeconds = value; }
+            case "skinTokenMinutes" -> { old = c.skinTokenMinutes; c.skinTokenMinutes = value; }
+            case "skinTtlDays" -> { old = c.skinTtlDays; c.skinTtlDays = value; }
+            case "skinMaxTotalMB" -> { old = c.skinMaxTotalMB; c.skinMaxTotalMB = value; }
             default -> {
                 return "未知配置项：" + key;
             }
@@ -281,6 +300,11 @@ public class ImageRelay implements ModInitializer {
             case "chunkBytes" -> c.chunkBytes;
             case "maxSendsPerMinute" -> c.maxSendsPerMinute;
             case "concurrentUploadsPerPlayer" -> c.concurrentUploadsPerPlayer;
+            case "skinMaxKB" -> c.skinMaxKB;
+            case "skinUploadCooldownSeconds" -> c.skinUploadCooldownSeconds;
+            case "skinTokenMinutes" -> c.skinTokenMinutes;
+            case "skinTtlDays" -> c.skinTtlDays;
+            case "skinMaxTotalMB" -> c.skinMaxTotalMB;
             default -> -1;
         };
     }
@@ -292,5 +316,52 @@ public class ImageRelay implements ModInitializer {
             out.add(SERVER_KEY_NAMES.getOrDefault(key, key) + " (" + key + ") = " + readServerValue(key));
         }
         return out;
+    }
+
+    /** 收到客户端上传的皮肤：校验落盘，然后只给上传者发一条带切换按钮的消息。 */
+    private static void onSkinUpload(ServerPlayer player, MediaPayloads.SkinUpload payload) {
+        String error = SKINS.save(player, payload.name(), payload.data());
+        if (error != null) {
+            player.sendSystemMessage(ChatPrefix.of().append(
+                    net.minecraft.network.chat.Component.literal(error)
+                            .withStyle(net.minecraft.ChatFormatting.RED)));
+            return;
+        }
+        SkinStore.Page page = SKINS.page(player.getUUID(), 1);
+        if (page.items().isEmpty()) {
+            player.sendSystemMessage(ChatPrefix.of().append(
+                    net.minecraft.network.chat.Component.literal("皮肤已保存，但索引为空，请重试")
+                            .withStyle(net.minecraft.ChatFormatting.RED)));
+            return;
+        }
+        SkinStore.Entry entry = page.items().get(0);
+        String token = SKINS.newToken(player.getUUID(), entry);
+
+        var line = ChatPrefix.of().append(net.minecraft.network.chat.Component
+                .literal("皮肤已上传").withStyle(net.minecraft.ChatFormatting.GREEN));
+        if (SkinTailor.available()) {
+            line.append(net.minecraft.network.chat.Component.literal(" "));
+            line.append(button("[使用classic皮肤]", net.minecraft.ChatFormatting.GOLD,
+                    "/imagetransfer skin use " + token + " classic", "点击切换皮肤（宽臂 Steve）"));
+            line.append(net.minecraft.network.chat.Component.literal(" "));
+            line.append(button("[使用slim皮肤]", net.minecraft.ChatFormatting.AQUA,
+                    "/imagetransfer skin use " + token + " slim", "点击切换皮肤（细臂 Alex）"));
+        } else {
+            line.append(net.minecraft.network.chat.Component
+                    .literal("（服务器未安装 FabricTailor）").withStyle(net.minecraft.ChatFormatting.RED));
+        }
+        player.sendSystemMessage(line);
+    }
+
+    private static net.minecraft.network.chat.MutableComponent button(String label,
+            net.minecraft.ChatFormatting color, String command, String hover) {
+        return net.minecraft.network.chat.Component.literal(label).withStyle(
+                net.minecraft.network.chat.Style.EMPTY
+                        .withColor(color)
+                        .withClickEvent(new net.minecraft.network.chat.ClickEvent(
+                                net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command))
+                        .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
+                                net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
+                                net.minecraft.network.chat.Component.literal(hover))));
     }
 }
