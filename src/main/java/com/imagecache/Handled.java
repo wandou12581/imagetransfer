@@ -43,12 +43,16 @@ public final class Handled {
         if (token == null) return;
         STATES.put(token, state);
         DEADLINES.remove(token);
+        IDS.remove(token);
         if (STATES.size() > LIMIT) {
             var it = STATES.keySet().iterator();
             int drop = STATES.size() - LIMIT;
             while (it.hasNext() && drop-- > 0) {
-                it.next();
+                String evicted = it.next();
                 it.remove();
+                DEADLINES.remove(evicted);
+                IDS.remove(evicted);
+                DOWNLOADING.remove(evicted);
             }
         }
     }
@@ -70,6 +74,7 @@ public final class Handled {
                 TextMode.reportDownloading(id, true);
                 ClientCommands.acceptInternal(id);
             } else {
+                IDS.remove(token);
                 STATES.put(token, State.REJECTED);
             }
         }
@@ -79,6 +84,7 @@ public final class Handled {
     private static final Map<String, String> IDS = new ConcurrentHashMap<>();
 
     public static void rememberId(String token, String id) {
+        if (IDS.size() > LIMIT) IDS.clear();
         IDS.put(token, id);
     }
 

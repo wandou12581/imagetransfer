@@ -170,6 +170,8 @@ public final class SkinStore {
     public void gc() {
         RelayConfig c = cfg;
         if (c == null) return;
+        long gcNow = System.currentTimeMillis();
+        tokens.entrySet().removeIf(e -> e.getValue().expiresAt() < gcNow);
         long totalBytes = 0;
         List<Object[]> all = new ArrayList<>(); // {uuid, dir, entry}
         try (var dirs = Files.list(root)) {

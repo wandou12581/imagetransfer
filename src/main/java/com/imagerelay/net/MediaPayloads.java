@@ -26,7 +26,7 @@ public final class MediaPayloads {
     }
 
     private static <T extends CustomPacketPayload> CustomPacketPayload.Type<T> mediaType(String path) {
-        return new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath(MOD_ID, path));
+        return new CustomPacketPayload.Type<>(com.imagerelay.Ids.of(MOD_ID, path));
     }
 
     public record UploadStart(UUID uploadId, String name, int totalBytes, boolean preview, String parentId)

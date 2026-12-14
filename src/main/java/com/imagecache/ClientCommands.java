@@ -20,6 +20,13 @@ public final class ClientCommands {
     private static final Map<String, Long> LAST_FAIL = new ConcurrentHashMap<>();
     private static final long RETRY_COOLDOWN_MS = 1500L;
 
+    /** 清理过期的重试冷却记录（每 20 tick 调用一次）。 */
+    public static void cleanup() {
+        long now = System.currentTimeMillis();
+        LAST_FAIL.entrySet().removeIf(e -> now - e.getValue() > 10_000L);
+        if (LAST_FAIL.size() > 2000) LAST_FAIL.clear();
+    }
+
     private ClientCommands() {
     }
 

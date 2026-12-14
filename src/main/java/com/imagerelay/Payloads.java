@@ -18,7 +18,7 @@ public final class Payloads {
     /** C2S：图片分块，载荷是一个 JSON 字符串。 */
     public record FileChunk(String json) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<FileChunk> TYPE =
-                new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("chatimage", "file_channel"));
+                new CustomPacketPayload.Type<>(com.imagerelay.Ids.of("chatimage", "file_channel"));
         public static final StreamCodec<RegistryFriendlyByteBuf, FileChunk> CODEC =
                 StreamCodec.composite(ByteBufCodecs.STRING_UTF8, FileChunk::json, FileChunk::new);
 
@@ -34,7 +34,7 @@ public final class Payloads {
      */
     public record FileChunkLegacy(String json) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<FileChunkLegacy> TYPE =
-                new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("chatimage", "get_file_channel"));
+                new CustomPacketPayload.Type<>(com.imagerelay.Ids.of("chatimage", "get_file_channel"));
         public static final StreamCodec<RegistryFriendlyByteBuf, FileChunkLegacy> CODEC =
                 StreamCodec.composite(ByteBufCodecs.STRING_UTF8, FileChunkLegacy::json, FileChunkLegacy::new);
 
@@ -47,7 +47,7 @@ public final class Payloads {
     /** 双向：客户端问 "url"，服务端答 "null->url" / "true->url"。 */
     public record FileInfo(String message) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<FileInfo> TYPE =
-                new CustomPacketPayload.Type<>(ResourceLocation.fromNamespaceAndPath("chatimage", "file_info"));
+                new CustomPacketPayload.Type<>(com.imagerelay.Ids.of("chatimage", "file_info"));
         public static final StreamCodec<RegistryFriendlyByteBuf, FileInfo> CODEC =
                 StreamCodec.composite(ByteBufCodecs.STRING_UTF8, FileInfo::message, FileInfo::new);
 
@@ -61,7 +61,7 @@ public final class Payloads {
     public record DownloadChunk(String json) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<DownloadChunk> TYPE =
                 new CustomPacketPayload.Type<>(
-                        ResourceLocation.fromNamespaceAndPath("chatimage", "download_file_channel"));
+                        com.imagerelay.Ids.of("chatimage", "download_file_channel"));
         public static final StreamCodec<RegistryFriendlyByteBuf, DownloadChunk> CODEC =
                 StreamCodec.composite(ByteBufCodecs.STRING_UTF8, DownloadChunk::json, DownloadChunk::new);
 

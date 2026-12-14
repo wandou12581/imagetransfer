@@ -15,8 +15,21 @@ public final class OwnImages {
     private OwnImages() {
     }
 
+    private static final int LIMIT = 5000;
+
     public static void add(String id) {
-        if (id != null && !id.isEmpty()) IDS.add(id);
+        if (id == null || id.isEmpty()) return;
+        synchronized (IDS) {
+            if (IDS.size() >= LIMIT) {
+                var it = IDS.iterator();
+                int drop = IDS.size() - LIMIT + 1;
+                while (it.hasNext() && drop-- > 0) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            IDS.add(id);
+        }
     }
 
     public static boolean contains(String id) {

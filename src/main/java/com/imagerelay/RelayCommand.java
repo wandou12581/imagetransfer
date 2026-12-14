@@ -243,9 +243,7 @@ public final class RelayCommand {
         for (SkinStore.Entry entry : page.items()) {
             String token = ImageRelay.SKINS.newToken(player.getUUID(), entry);
             MutableComponent line = ChatPrefix.of()
-                    .append(Component.literal(shortName(entry.displayName())).withStyle(Style.EMPTY
-                            .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                                    Component.literal(entry.displayName())))));
+                    .append(Ui.withHoverText(Component.literal(shortName(entry.displayName())), entry.displayName()));
             line.append(Component.literal(" "));
             line.append(button("[使用classic皮肤]", ChatFormatting.GOLD,
                     "/imagetransfer skin use " + token + " classic", "点击切换皮肤（宽臂 Steve）"));
@@ -331,9 +329,6 @@ public final class RelayCommand {
 
     private static MutableComponent button(String label, ChatFormatting color,
                                            String command, String hover) {
-        return Component.literal(label).withStyle(Style.EMPTY
-                .withColor(color)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
+        return Ui.runCommandButton(label, color, command, hover);
     }
 }

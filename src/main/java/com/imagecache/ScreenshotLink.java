@@ -49,23 +49,17 @@ public final class ScreenshotLink {
         if (text.contains("[发送截图]")) return message;
         pendingAt = 0L;
 
-        MutableComponent button = Component.literal("[发送截图]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.GREEN)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/it shot"))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("发送这张截图到聊天栏"))));
+        MutableComponent button = com.imagerelay.Ui.runCommandButton("[发送截图]", ChatFormatting.GREEN,
+                "/it shot", "发送这张截图到聊天栏");
         return message.copy().append(Component.literal(" ")).append(button);
     }
 
     /** 递归查找指向 screenshots/*.png 的 OPEN_FILE（含 TranslatableContents 的参数）。 */
     private static String findScreenshotPath(Component component, int depth) {
         if (component == null || depth > 8) return null;
-        ClickEvent click = component.getStyle().getClickEvent();
-        if (click != null && click.getAction() == ClickEvent.Action.OPEN_FILE) {
-            String value = click.getValue();
-            if (value != null && value.toLowerCase().endsWith(".png") && isScreenshot(value)) {
-                return value;
-            }
+        String value = com.imagerelay.Ui.openFileTarget(component);
+        if (value != null && value.toLowerCase().endsWith(".png") && isScreenshot(value)) {
+            return value;
         }
         if (component.getContents() instanceof TranslatableContents tc) {
             for (Object arg : tc.getArgs()) {

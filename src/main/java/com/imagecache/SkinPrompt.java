@@ -119,11 +119,6 @@ public final class SkinPrompt {
     }
 
     private static Component button(String label, ChatFormatting color, String command, String hover) {
-        return Component.literal(label).withStyle(Style.EMPTY
-                .withColor(color)
-                .withClickEvent(new net.minecraft.network.chat.ClickEvent(
-                        net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command))
-                .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
-                        net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
+        return com.imagerelay.Ui.runCommandButton(label, color, command, hover);
     }
 }

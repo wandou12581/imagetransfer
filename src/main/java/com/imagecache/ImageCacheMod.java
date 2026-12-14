@@ -78,6 +78,8 @@ public class ImageCacheMod implements ClientModInitializer {
             ticks++;
             if (ticks % 20 == 0) {
                 Handled.tick();
+                ClientCommands.cleanup();
+                ChatImageButtons.cleanup();
                 MediaTransfer.tick();
                 Selftest.tick();
                 SkinPrompt.tick();

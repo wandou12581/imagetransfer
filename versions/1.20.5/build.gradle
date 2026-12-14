@@ -1,0 +1,62 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version "1.17.19"
+}
+
+version = '1.2.2'
+base {
+    archivesName = 'ImageTransfer-1.20.5+1.20.6-fabric'
+}
+
+ext.minecraft_versions = '["1.20.5", "1.20.6"]'
+
+repositories {
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        java { srcDir rootProject.file('src/main/java') }
+        resources { srcDir rootProject.file('src/main/resources') }
+    }
+    test {
+        java { srcDir rootProject.file('src/test/java') }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:1.20.6"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:0.16.14"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:0.100.8+1.20.6"
+
+    compileOnly files(rootProject.file('libs/ChatImage-1.4.7+1.20.5+fabric.jar'))
+    compileOnly files(rootProject.file('libs/ChatImageCode-0.12.2.jar'))
+
+    testImplementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+processResources {
+    inputs.property "version", project.version
+    inputs.property "minecraft_versions", minecraft_versions
+    filesMatching('fabric.mod.json') {
+        expand "version": version, "minecraft_versions": minecraft_versions
+    }
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}

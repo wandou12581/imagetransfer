@@ -62,27 +62,27 @@ public class ImageRelay implements ModInitializer {
         MediaPayloads.registerCodecs();
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadStart.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> MEDIA.onStart(player, payload));
+            run(player.getServer(), () -> MEDIA.onStart(player, payload));
         });
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadChunk.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> MEDIA.onChunk(player, payload));
+            run(player.getServer(), () -> MEDIA.onChunk(player, payload));
         });
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadFinish.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> MEDIA.onFinish(player, payload));
+            run(player.getServer(), () -> MEDIA.onFinish(player, payload));
         });
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.Fetch.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> MEDIA.onFetch(player, payload));
+            run(player.getServer(), () -> MEDIA.onFetch(player, payload));
         });
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.PreviewRequest.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> MEDIA.onPreview(player, payload));
+            run(player.getServer(), () -> MEDIA.onPreview(player, payload));
         });
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.SkinUpload.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
-            run(context.server(), () -> onSkinUpload(player, payload));
+            run(player.getServer(), () -> onSkinUpload(player, payload));
         });
 
         // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
@@ -101,15 +101,15 @@ public class ImageRelay implements ModInitializer {
             PayloadTypeRegistry.playS2C().register(Payloads.DownloadChunk.TYPE, Payloads.DownloadChunk.CODEC);
             ServerPlayNetworking.registerGlobalReceiver(Payloads.FileChunk.TYPE, (payload, context) -> {
                 ServerPlayer player = context.player();
-                run(context.server(), () -> STORE.ingest(player, payload.json()));
+                run(player.getServer(), () -> STORE.ingest(player, payload.json()));
             });
             ServerPlayNetworking.registerGlobalReceiver(Payloads.FileChunkLegacy.TYPE, (payload, context) -> {
                 ServerPlayer player = context.player();
-                run(context.server(), () -> STORE.ingest(player, payload.json()));
+                run(player.getServer(), () -> STORE.ingest(player, payload.json()));
             });
             ServerPlayNetworking.registerGlobalReceiver(Payloads.FileInfo.TYPE, (payload, context) -> {
                 ServerPlayer player = context.player();
-                run(context.server(), () -> STORE.request(player, payload.message()));
+                run(player.getServer(), () -> STORE.request(player, payload.message()));
             });
         }
 
@@ -123,7 +123,10 @@ public class ImageRelay implements ModInitializer {
                 STORE.tick();
                 TRANSFERS.tick(server);
             }
-            if (++tickCounter % 20 == 0) autoReloadCheck();
+            if (++tickCounter % 20 == 0) {
+                autoReloadCheck();
+                if (SKINS != null) SKINS.gcIfDue();
+            }
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             MEDIA.forgetPlayer(handler.player.getUUID());
@@ -155,6 +158,7 @@ public class ImageRelay implements ModInitializer {
 
     /** 把包回调切到服务端主线程（网络线程里不能写盘/碰世界状态）。 */
     private static void run(MinecraftServer server, Runnable task) {
+        if (server == null) return;
         if (server.isSameThread()) {
             task.run();
         } else {
@@ -355,13 +359,6 @@ public class ImageRelay implements ModInitializer {
 
     private static net.minecraft.network.chat.MutableComponent button(String label,
             net.minecraft.ChatFormatting color, String command, String hover) {
-        return net.minecraft.network.chat.Component.literal(label).withStyle(
-                net.minecraft.network.chat.Style.EMPTY
-                        .withColor(color)
-                        .withClickEvent(new net.minecraft.network.chat.ClickEvent(
-                                net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND, command))
-                        .withHoverEvent(new net.minecraft.network.chat.HoverEvent(
-                                net.minecraft.network.chat.HoverEvent.Action.SHOW_TEXT,
-                                net.minecraft.network.chat.Component.literal(hover))));
+        return Ui.runCommandButton(label, color, command, hover);
     }
 }

@@ -62,23 +62,14 @@ public final class TextMode {
     private static MutableComponent buttons(String id, String token) {
         String shortId = id.substring(0, 8);
         MutableComponent line = Component.literal("[图片 " + shortId + "] ").withStyle(ChatFormatting.GRAY);
-        line.append(Component.literal("[接收]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.GREEN)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/it accept " + id + " " + token))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("下载预览（较快）")))));
+        line.append(com.imagerelay.Ui.runCommandButton("[接收]", ChatFormatting.GREEN,
+                "/it accept " + id + " " + token, "下载预览（较快）"));
         line.append(Component.literal(" "));
-        line.append(Component.literal("[原图]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.AQUA)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/it full " + id + " " + token))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("下载完整原图（较慢、较大）")))));
+        line.append(com.imagerelay.Ui.runCommandButton("[原图]", ChatFormatting.AQUA,
+                "/it full " + id + " " + token, "下载完整原图（较慢、较大）"));
         line.append(Component.literal(" "));
-        line.append(Component.literal("[拒收]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.RED)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/it reject " + id + " " + token))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("不下载这张图")))));
+        line.append(com.imagerelay.Ui.runCommandButton("[拒收]", ChatFormatting.RED,
+                "/it reject " + id + " " + token, "不下载这张图"));
         return line;
     }
 
@@ -93,11 +84,8 @@ public final class TextMode {
 
     /** ChatImage 模式下单独一行绿色 [下载图片]。 */
     public static Component downloadButton(String id, String token) {
-        return Component.literal("[下载图片]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.GREEN)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/it dl " + id + " " + token))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("下载原图并保存到本地"))));
+        return com.imagerelay.Ui.runCommandButton("[下载图片]", ChatFormatting.GREEN,
+                "/it dl " + id + " " + token, "下载原图并保存到本地");
     }
 
     /** 失败提示 + 可点的 [重试]，command 决定重试执行哪条命令。 */
@@ -107,11 +95,8 @@ public final class TextMode {
         MutableComponent line = ChatPrefix.of()
                 .append(Component.literal("下载失败 " + id.substring(0, 8) + "：" + why + " ")
                         .withStyle(ChatFormatting.RED));
-        line.append(Component.literal("[重试]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.GREEN)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("重新下载这张图")))));
+        line.append(com.imagerelay.Ui.runCommandButton("[重试]", ChatFormatting.GREEN,
+                command, "重新下载这张图"));
         player.displayClientMessage(line, false);
     }
 
@@ -124,17 +109,15 @@ public final class TextMode {
         MutableComponent line = ChatPrefix.of()
                 .append(Component.literal(alreadyCached ? ("已缓存" + what + "：") : (what + "已下载至：")));
         // 显示时压缩路径，避免 ChatImage 把路径当图片再次解析；真实路径放在点击事件里
-        line.append(Component.literal(shortPath(file.toString())).withStyle(Style.EMPTY
-                .withColor(ChatFormatting.AQUA)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_FILE, folder.toString()))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal(file.toString() + "\n点击打开所在文件夹")))));
+        line.append(com.imagerelay.Ui.withHoverText(
+                com.imagerelay.Ui.withOpenFile(
+                        Component.literal(shortPath(file.toString()))
+                                .withStyle(Style.EMPTY.withColor(ChatFormatting.AQUA)),
+                        folder.toString()),
+                file.toString() + "\n点击打开所在文件夹"));
         line.append(Component.literal(" "));
-        line.append(Component.literal("[复制路径]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.YELLOW)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, file.toString()))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal("把完整路径复制到剪贴板")))));
+        line.append(com.imagerelay.Ui.copyToClipboardButton("[复制路径]", ChatFormatting.YELLOW,
+                file.toString(), "把完整路径复制到剪贴板"));
         player.displayClientMessage(line, false);
     }
 
@@ -152,11 +135,8 @@ public final class TextMode {
                 .append(Component.literal("原图下载完成：").withStyle(ChatFormatting.GRAY));
         line.append(Component.literal("[[CICode,url=" + codeUrl + "]]"));
         line.append(Component.literal(" "));
-        line.append(Component.literal("[复制路径]").withStyle(Style.EMPTY
-                .withColor(ChatFormatting.YELLOW)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, file.toString()))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
-                        Component.literal(file.toString())))));
+        line.append(com.imagerelay.Ui.copyToClipboardButton("[复制路径]", ChatFormatting.YELLOW,
+                file.toString(), file.toString()));
         player.displayClientMessage(line, false);
     }
 

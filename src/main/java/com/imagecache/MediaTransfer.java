@@ -28,6 +28,7 @@ public final class MediaTransfer {
     private static final Minecraft MC = Minecraft.getInstance();
 
     private static final Map<UUID, Consumer<String>> UPLOAD_CALLBACKS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Long> UPLOAD_CREATED = new ConcurrentHashMap<>();
     private static final Map<String, FetchState> FETCHES = new ConcurrentHashMap<>();
 
     private static final Deque<Req> QUEUE = new ArrayDeque<>();
@@ -64,6 +65,18 @@ public final class MediaTransfer {
 
     public static void upload(Path file, boolean withPreview, Consumer<String> callback) {
         ImageCacheMod.io().submit(() -> {
+            long max = (long) ImageCacheMod.CONFIG.maxFileMB * 1024 * 1024;
+            try {
+                long size = Files.size(file);
+                if (size <= 0 || size > max) {
+                    MC.execute(() -> callback.accept("too_large"));
+                    return;
+                }
+            } catch (IOException e) {
+                ImageCacheMod.LOGGER.warn("[ImageCache] 读取文件失败 {}: {}", file, e.getMessage());
+                MC.execute(() -> callback.accept("io"));
+                return;
+            }
             byte[] bytes;
             try {
                 bytes = Files.readAllBytes(file);
@@ -75,11 +88,6 @@ public final class MediaTransfer {
             String ext = MediaIds.extensionOf(bytes);
             if (ext == null) {
                 MC.execute(() -> callback.accept("not_image"));
-                return;
-            }
-            long max = (long) ImageCacheMod.CONFIG.maxFileMB * 1024 * 1024;
-            if (bytes.length <= 0 || bytes.length > max) {
-                MC.execute(() -> callback.accept("too_large"));
                 return;
             }
             byte[] preview = null;
@@ -108,12 +116,14 @@ public final class MediaTransfer {
                 }
                 callback.accept(id);
             });
+            UPLOAD_CREATED.put(uploadId, System.currentTimeMillis());
             String fileName = file.getFileName().toString();
             MC.execute(() -> sendUpload(uploadId, fileName, bytes, false, ""));
         });
     }
 
     private static void previewCallback(UUID previewUpload, String parentId) {
+        UPLOAD_CREATED.put(previewUpload, System.currentTimeMillis());
         UPLOAD_CALLBACKS.put(previewUpload, id -> {
             if (MediaIds.isSafeId(id)) {
                 ImageCacheMod.LOGGER.info("[ImageCache] 预览上传成功 {}", parentId);
@@ -134,12 +144,14 @@ public final class MediaTransfer {
             ClientPlayNetworking.send(new MediaPayloads.UploadFinish(uploadId));
         } catch (Throwable t) {
             ImageCacheMod.LOGGER.warn("[ImageCache] 上传发送失败: {}", t.toString());
+            UPLOAD_CREATED.remove(uploadId);
             Consumer<String> cb = UPLOAD_CALLBACKS.remove(uploadId);
             if (cb != null) cb.accept("send_failed");
         }
     }
 
     public static void onUploadResult(MediaPayloads.UploadResult result) {
+        UPLOAD_CREATED.remove(result.uploadId());
         Consumer<String> cb = UPLOAD_CALLBACKS.remove(result.uploadId());
         if (cb == null) return;
         String id = result.mediaId();
@@ -221,8 +233,17 @@ public final class MediaTransfer {
 
     /** 每秒调用：下载卡住时放弃并通知失败。 */
     public static void tick() {
+        long now = System.currentTimeMillis();
+        // 上传回调兜底超时：服务端不回包（断线/丢包）时清理残留，避免 map 无限增长
+        for (var it = UPLOAD_CREATED.entrySet().iterator(); it.hasNext(); ) {
+            var e = it.next();
+            if (now - e.getValue() < 60_000L) continue;
+            it.remove();
+            Consumer<String> cb = UPLOAD_CALLBACKS.remove(e.getKey());
+            if (cb != null) MC.execute(() -> cb.accept("timeout"));
+        }
         if (current == null) return;
-        if (System.currentTimeMillis() - currentSince < FETCH_TIMEOUT_MS) return;
+        if (now - currentSince < FETCH_TIMEOUT_MS) return;
         ImageCacheMod.LOGGER.warn("[ImageCache] 下载超时: {}", current.id);
         failCurrent("timeout");
     }

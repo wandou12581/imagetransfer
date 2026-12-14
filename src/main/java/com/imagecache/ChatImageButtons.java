@@ -19,12 +19,22 @@ public final class ChatImageButtons {
     private ChatImageButtons() {
     }
 
+    /** 清理超过去重窗口的记录，防止 map 无限增长。 */
+    public static void cleanup() {
+        cleanup(System.currentTimeMillis());
+    }
+
+    private static void cleanup(long now) {
+        LAST.entrySet().removeIf(e -> now - e.getValue() > WINDOW_MS);
+    }
+
     public static void add(String id) {
         if (id == null || id.isEmpty()) return;
         if (OwnImages.contains(id)) return;
         long now = System.currentTimeMillis();
         Long last = LAST.get(id);
         if (last != null && now - last < WINDOW_MS) return;
+        if (LAST.size() > 2000) cleanup(now);
         LAST.put(id, now);
         String token = "c" + Long.toHexString(SEQ.incrementAndGet())
                 + Integer.toHexString((int) (Math.random() * 0xFFFF));

@@ -196,10 +196,14 @@ public final class MediaStore {
                 return;
             }
             try {
-                byte[] bytes = Files.readAllBytes(file);
+                long size = Files.size(file);
+                if (size <= 0) {
+                    missing(player, mediaId);
+                    return;
+                }
                 ServerPlayNetworking.send(player, new MediaPayloads.MediaMeta(
-                        mediaId, bytes.length, cfg.mediaKbpsPerViewer, true));
-                sender.send(player, mediaId, bytes);
+                        mediaId, (int) size, cfg.mediaKbpsPerViewer, true));
+                sender.send(player, mediaId, file);
             } catch (IOException e) {
                 missing(player, mediaId);
             }
@@ -235,14 +239,14 @@ public final class MediaStore {
                 missing(player, mediaId);
                 return;
             }
-            byte[] bytes = Files.readAllBytes(file);
-            if (bytes.length == 0 || bytes.length > cfg.maxImageBytes()) {
+            long size = Files.size(file);
+            if (size <= 0 || size > cfg.maxImageBytes()) {
                 missing(player, mediaId);
                 return;
             }
             ServerPlayNetworking.send(player, new MediaPayloads.MediaMeta(
-                    mediaId, bytes.length, cfg.mediaKbpsPerViewer, false));
-            sender.send(player, mediaId, bytes);
+                    mediaId, (int) size, cfg.mediaKbpsPerViewer, false));
+            sender.send(player, mediaId, file);
         } catch (IOException e) {
             missing(player, mediaId);
         }
