@@ -1,4 +1,4 @@
-# 图片传输（Image Transfer）1.2.1
+# 图片传输（Image Transfer）
 
 > **代码由 AI 编写。** 媒体传输协议参考并复刻自 [AtomChat](https://github.com/NoWordz/AtomChat-Mod)（MIT），
 > 渲染借 [ChatImage](https://github.com/kitUIN/ChatImage)（MIT）。本仓库保留相应署名与许可。
@@ -13,7 +13,7 @@
 
 ## 快速开始
 
-- 服务端（或者开房间的人）安装 [Image Transfer](https://github.com/wandou12581/imagetransfer) +  [[CI]聊天栏图片显示](https://github.com/kitUIN/ChatImage) + [Fabric Tailor]([FabricTailor](https://github.com/samolego/FabricTailor)) 这三个模组
+- 服务端（或者开房间的人）安装 [Image Transfer](https://github.com/wandou12581/imagetransfer) +  [[CI]聊天栏图片显示](https://github.com/kitUIN/ChatImage) + [Fabric Tailor](https://github.com/samolego/FabricTailor) 这三个模组
 
 - 客户端（就是进房间的玩家）安装 [Image Transfer](https://github.com/wandou12581/imagetransfer) +  [[CI]聊天栏图片显示](https://github.com/kitUIN/ChatImage) 这两个模组
 
@@ -25,7 +25,7 @@
 
 | 端         | 模组                                                                                                                                |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 服务端     | 本模组（一个 jar）；想用皮肤切换再加 **[FabricTailor]([FabricTailor](https://github.com/samolego/FabricTailor))**（可选，LGPL-3.0） |
+| 服务端     | 本模组（一个 jar）；想用皮肤切换再加 **[FabricTailor](https://github.com/samolego/FabricTailor)**（可选，LGPL-3.0） |
 | 客户端     | 本模组 + [ChatImage](https://github.com/kitUIN/ChatImage)（可选；装了体验更好）                                                     |
 | 原版客户端 | 能进服，看到 `[[CICode,url=file:///image_relay/…]]` 文本（服务端会私聊提示安装）                                                    |
 
@@ -76,7 +76,7 @@
 
 - 失败/超时保持可重试，失败提示带 `[重试]`，重试 1.5 秒冷却；
 
-### C.[Image Transfer]([imagetransfer](https://github.com/wandou12581/imagetransfer)) 和 [ChatImage](https://github.com/kitUIN/ChatImage) 都没装
+### C.[Image Transfer](https://github.com/wandou12581/imagetransfer) 和 [ChatImage](https://github.com/kitUIN/ChatImage) 都没装
 
 如果这两个模组都没装，也能正常连接服务器，但接收到的图片消息则会变为：
 
@@ -105,7 +105,7 @@
 - 备注：`ScreenshotMixin` 在 `Screenshot._grab` 的 Consumer 里只记路径（`TranslatableContents.getArgs()` 里的 `OPEN_FILE`），
   `ChatMessageMixin` 在三参 `addMessage`（[ChatImage](https://github.com/kitUIN/ChatImage) 重建之后）才追加按钮，否则会被 [ChatImage](https://github.com/kitUIN/ChatImage) 重建消息丢掉。
 
-## 皮肤上传（1.2.0，需服务端装 [FabricTailor]([FabricTailor](https://github.com/samolego/FabricTailor))）
+## 皮肤上传（1.2.0，需服务端装 [FabricTailor](https://github.com/samolego/FabricTailor)）
 
 <img title="" src="https://raw.githubusercontent.com/wandou12581/imagetransfer/refs/heads/1.0.0/img/skin.gif" alt="" data-align="center" width="475" />
 
