@@ -7,10 +7,15 @@
     "ChatImageClientAdapterMixin",
     "FileImageHandlerMixin",
     "ChatSendMixin",
+    "CommandSendMixin",
+    "CommandTreeMixin",
     "TextChatMixin",
+    "ChatListenerMixin",
     "ScreenshotMixin",
     "ChatMessageMixin",
-    "DropMixin"
+    "DropMixin",
+    "ChatScreenAccessor",
+    "ChatImageErrorMixin"
   ],
   "injectors": {
     "defaultRequire": 0

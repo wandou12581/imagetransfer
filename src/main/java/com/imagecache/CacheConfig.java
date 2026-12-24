@@ -160,9 +160,7 @@ public final class CacheConfig {
         lines.add("# 原图小于这个 KB 时不生成预览");
         lines.add("previewMinKB = " + previewMinKB);
         lines.add("");
-        lines.add("# [预留] 外接图床；以后实现，目前不生效");
-        lines.add("# imageHost.enabled = false");
-        lines.add("# imageHost.baseUrl = https://example.com/images");
+        lines.add("# 图床由服务端配置（server.conf 的 imageHost.*），客户端无图床开关");
         try {
             Path parent = file.getParent();
             if (parent != null) Files.createDirectories(parent);

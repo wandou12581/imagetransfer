@@ -33,12 +33,17 @@ public final class MediaStore {
         final long startedAt;
         final boolean preview;
         final String parentId;
+        final boolean relayOnly;
+        final boolean privateSend;
 
-        Pending(MediaUploadBuffer buffer, long startedAt, boolean preview, String parentId) {
+        Pending(MediaUploadBuffer buffer, long startedAt, boolean preview, String parentId,
+                boolean relayOnly, boolean privateSend) {
             this.buffer = buffer;
             this.startedAt = startedAt;
             this.preview = preview;
             this.parentId = parentId;
+            this.relayOnly = relayOnly;
+            this.privateSend = privateSend;
         }
     }
 
@@ -46,6 +51,9 @@ public final class MediaStore {
     private final Path gameDir;
     private final Map<UUID, Map<UUID, Pending>> uploads = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastUpload = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> relayOnlyUploads = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> privateUploads = new ConcurrentHashMap<>();
+    private final Map<String, UUID> mediaOwners = new ConcurrentHashMap<>();
     private Path mediaDir;
     private Path previewsDir;
     private MinecraftServer server;
@@ -82,11 +90,24 @@ public final class MediaStore {
 
     // ---------------------------------------------------------------- 上传
 
+    public void onUploadOptions(MediaPayloads.UploadOptions msg) {
+        if (msg == null || msg.uploadId() == null) return;
+        relayOnlyUploads.put(msg.uploadId(), msg.relayOnly());
+        privateUploads.put(msg.uploadId(), msg.privateSend());
+    }
+
+    public UUID ownerOf(String mediaId) {
+        return mediaId == null ? null : mediaOwners.get(mediaId);
+    }
+
     public void onStart(ServerPlayer player, MediaPayloads.UploadStart msg) {
         if (msg.uploadId() == null) return;
+        boolean relayOnly = Boolean.TRUE.equals(relayOnlyUploads.remove(msg.uploadId()));
+        boolean privateSend = Boolean.TRUE.equals(privateUploads.remove(msg.uploadId()));
         long now = System.currentTimeMillis();
         Map<UUID, Pending> existing = uploads.get(player.getUUID());
         if (existing != null && existing.size() >= MAX_PENDING_PER_PLAYER) {
+            previewStartFailed(player, msg, "busy");
             result(player, msg.uploadId(), "", "busy");
             return;
         }
@@ -94,24 +115,27 @@ public final class MediaStore {
         if (!msg.preview()) {
             Long last = lastUpload.get(player.getUUID());
             if (last != null && now - last < 1500L) {
+                previewStartFailed(player, msg, "rate_limited");
                 result(player, msg.uploadId(), "", "rate_limited");
                 return;
             }
         }
         long maxBytes = msg.preview() ? 512L * 1024 : (long) cfg.maxImageMB * 1024 * 1024;
         if (msg.totalBytes() <= 0 || msg.totalBytes() > maxBytes) {
+            previewStartFailed(player, msg, "too_large");
             result(player, msg.uploadId(), "", "too_large");
             return;
         }
         String parentId = msg.preview() ? msg.parentId() : null;
         if (msg.preview() && (parentId == null || !MediaIds.isSafeId(parentId))) {
+            previewStartFailed(player, msg, "invalid");
             result(player, msg.uploadId(), "", "invalid");
             return;
         }
         if (!msg.preview()) lastUpload.put(player.getUUID(), now);
         uploads.computeIfAbsent(player.getUUID(), k -> new ConcurrentHashMap<>())
                 .put(msg.uploadId(), new Pending(new MediaUploadBuffer(msg.totalBytes(), (int) maxBytes),
-                        now, msg.preview(), parentId));
+                        now, msg.preview(), parentId, relayOnly, privateSend));
     }
 
     public void onChunk(ServerPlayer player, MediaPayloads.UploadChunk msg) {
@@ -127,6 +151,7 @@ public final class MediaStore {
         Pending pending = remove(player.getUUID(), msg.uploadId());
         if (pending == null) return;
         if (!pending.buffer.isComplete()) {
+            if (pending.preview) previewFailed(player, pending.parentId, "incomplete");
             result(player, msg.uploadId(), "", "incomplete");
             return;
         }
@@ -139,6 +164,7 @@ public final class MediaStore {
     private void store(ServerPlayer player, UUID uploadId, byte[] content, Pending pending) {
         String ext = MediaIds.extensionOf(content);
         if (ext == null) {
+            if (pending != null && pending.preview) previewFailed(player, pending.parentId, "not_image");
             result(player, uploadId, "", "not_image");
             return;
         }
@@ -156,8 +182,12 @@ public final class MediaStore {
             }
             prune();
             ImageRelay.LOGGER.info("[ImageRelay] 入库媒体 {} ({} 字节)", mediaId, content.length);
+            mediaOwners.put(mediaId, player.getUUID());
             result(player, uploadId, mediaId, "");
-            hintPlayersWithoutMod();
+            boolean relayOnly = pending != null && pending.relayOnly;
+            boolean privateSend = pending != null && pending.privateSend;
+            if (ImageRelay.HOST != null && !relayOnly) ImageRelay.HOST.begin(player, uploadId, mediaId);
+            if (!privateSend) hintPlayersWithoutMod();
         } catch (IOException e) {
             ImageRelay.LOGGER.warn("[ImageRelay] 媒体写盘失败: {}", e.getMessage());
             result(player, uploadId, "", "io");
@@ -173,9 +203,27 @@ public final class MediaStore {
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             ImageRelay.LOGGER.info("[ImageRelay] 入库预览 {} ({} 字节)", parentId, content.length);
             result(player, uploadId, parentId, "");
+            if (ImageRelay.HOST != null) {
+                int dot = parentId.indexOf('.');
+                String hash = dot > 0 ? parentId.substring(0, dot) : parentId;
+                ImageRelay.HOST.previewStored(player, parentId, file, "preview-" + hash + "." + ext);
+            }
         } catch (IOException e) {
             ImageRelay.LOGGER.warn("[ImageRelay] 预览写盘失败: {}", e.getMessage());
+            previewFailed(player, parentId, "io");
             result(player, uploadId, "", "io");
+        }
+    }
+
+    private void previewStartFailed(ServerPlayer player, MediaPayloads.UploadStart msg, String reason) {
+        if (msg != null && msg.preview() && msg.parentId() != null && ImageRelay.HOST != null) {
+            ImageRelay.HOST.previewFailed(player, msg.parentId(), reason);
+        }
+    }
+
+    private void previewFailed(ServerPlayer player, String parentId, String reason) {
+        if (parentId != null && ImageRelay.HOST != null) {
+            ImageRelay.HOST.previewFailed(player, parentId, reason);
         }
     }
 
@@ -184,6 +232,10 @@ public final class MediaStore {
     public void onPreview(ServerPlayer player, MediaPayloads.PreviewRequest msg) {
         String mediaId = msg.mediaId();
         if (!MediaIds.isSafeId(mediaId)) {
+            missing(player, mediaId);
+            return;
+        }
+        if (ImageRelay.PRIVATE != null && !ImageRelay.PRIVATE.canView(player.getUUID(), mediaId)) {
             missing(player, mediaId);
             return;
         }
@@ -224,6 +276,10 @@ public final class MediaStore {
     public void onFetch(ServerPlayer player, MediaPayloads.Fetch msg) {
         String mediaId = msg.mediaId();
         if (!MediaIds.isSafeId(mediaId)) {
+            missing(player, mediaId);
+            return;
+        }
+        if (ImageRelay.PRIVATE != null && !ImageRelay.PRIVATE.canView(player.getUUID(), mediaId)) {
             missing(player, mediaId);
             return;
         }
@@ -280,7 +336,7 @@ public final class MediaStore {
                 continue;
             }
             p.sendSystemMessage(ChatPrefix.of().append(
-                    Component.literal("无法显示图片，请联系服主或管理员安装相应插件")));
+                    Component.literal("如无法显示图片，请联系服主或管理员安装相应插件")));
         }
     }
 
@@ -314,6 +370,7 @@ public final class MediaStore {
                 Files.deleteIfExists(p);
             }
             prunePreviews(now);
+            if (ImageRelay.PRIVATE != null) ImageRelay.PRIVATE.prune(now - RETENTION_MS);
         } catch (IOException ignored) {
         }
     }

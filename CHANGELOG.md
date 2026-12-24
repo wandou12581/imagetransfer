@@ -1,4 +1,4 @@
-# 更新记录（0.3.0 → 1.2.2）
+# 更新记录（0.3.0 → 1.4.0-beta）
 
 > 说明：标 **⚠️ 协议** 的版本新增/修改了自定义网络包，服务端与客户端必须同版本。
 
@@ -16,7 +16,7 @@
 | 0.5.2-beta | 三按钮共享状态机、点击即回执 |
 | 0.5.3-beta ⚠️ | 失败可重试、`media_meta` 预估时间 |
 | 0.5.4-beta | 磁盘不足单独报错、下载期间暂停超时 |
-| 0.6.0-beta | ChatImage 兼容：绿色 `[下载图片]` 只存盘 |
+| 0.6.0-beta | ChatImage 兼容：绿色 `[下载原图]` 只存盘 |
 | 0.6.1-beta | 短路径防二次解析、Selftest 钩子 |
 | 0.6.2-beta | 修复 Selftest 未接线、假 id 测试法 |
 | 0.6.4-beta | 配置热重载 `reload` |
@@ -69,7 +69,7 @@
 - 0.5.4：区分“磁盘空间不足”，下载期间暂停消息超时。
 
 ### 0.6.x —— ChatImage 兼容与稳定性
-- 0.6.0：ChatImage 模式每条图片消息后一行绿色 `[下载图片]`，点击只下载原图存盘（不渲染），同 id 2 秒去重；预留 `MediaSource` 图床接口；
+- 0.6.0：ChatImage 模式每条图片消息后一行绿色 `[下载原图]`，点击只下载原图存盘（不渲染），同 id 2 秒去重；预留 `MediaSource` 图床接口；
 - 0.6.1：路径提示改短路径，避免 ChatImage 把 `.png` 路径二次解析成 `[图片]`；
 - 0.6.2：修复 Selftest 钩子未接线；
 - 0.6.4：配置热重载 `/imagerelay server reload` / `client reload`；
@@ -137,3 +137,45 @@
   - 客户端 `ClientCommands.LAST_FAIL`、`ChatImageButtons.LAST` 过期清理（每 20 tick）；
   - 上传回调 `UPLOAD_CALLBACKS` 60 秒未回包自动超时清理；
 - 两个 MC 段产物：`ImageTransfer-1.20.5+1.20.6-fabric-1.2.2.jar`、`ImageTransfer-1.21+1.21.1-fabric-1.2.2.jar`。
+## 1.2.3-beta（⚠️ 新增图床协议载荷，但只对新客户端发送；旧客户端仍可用原中继）
+
+- **第三方图床（imageHost）**：服务端 server.conf 增加 imageHost.* 配置，支持 multipart（表单上传）与 mcp（工具调用）两种请求类型；服务端接收上传并保留原图/预览，异步发布到图床，外链+短码写入 imagetransfer/server/host-index.json；
+- 有图床时消息改为缩略图外链（URL 带 #it=<短码>），ChatImage 直接显示；ChatImage 模式消息后统一一行绿色 [下载原图]（图床原图→服务端原图→服务端预览→图片已丢失）；无预览时原图外链直接当缩略图；上传失败（重试/退避/熔断/超时）静默回落现有 file:///image_relay/<id> 中继（不再发“正在发布/失败回落/响应超时/无法连接”等过渡提示），服务端日志 ERROR 限频；
+- **无 ChatImage 的文本模式**同样支持图床消息：[图片 <短码>] [接收] [原图] [拒收]（图片前缀灰白），自动按图床→服务端回落；
+- ChatImage 缩略图加载失败时通过 ClientStorage.AddImageError 钩子提示 [图传] 图片加载失败：<短码> [重试]；点击后显示 [图传] 正在重新加载图片...，重试图床失败自动改用服务器；
+- 新协议载荷：HostHello、HostInfo、HostNoPreview、HostLookup、HostLookupResp，用 ServerPlayNetworking.canSend 门控，旧客户端不发送、继续走旧中继；/imagetransfer host test 可测试图床连通性；
+- 仅配置文件可改：imageHost.enabled/requestType/uploadUrl/authHeader/responseUrlPath/apiKey/apiSecret/proxy/directoryPath/formField/mcpTool/mcpFormat；仍可命令改：imageHost.timeoutMs/maxAttempts/retryBackoffMs/publishTimeoutSeconds/queueCapacity/hostIndexRetentionDays；
+- 两个 MC 段产物：ImageTransfer-1.20.5+1.20.6-fabric-1.2.3-beta.jar、ImageTransfer-1.21+1.21.1-fabric-1.2.3-beta.jar。
+
+## 1.3.0
+
+- **图床（imageHost）随 1.3.0 正式发布**：支持 generic 的 multipart（表单上传）与 mcp（工具调用）两种请求类型；服务端保留原图/预览并异步发布，外链短码映射写入 imagetransfer/server/host-index.json；图床失败/超时静默回退旧中继；
+- **ChatImage 模式按钮统一**：relay 与图床消息都只在消息后单独显示一行绿色 [下载原图]（旧 [下载图片]、[查看原图] 取消，按钮无悬浮提示）；下载原图后按原样在聊天栏显示，并保留 [复制路径]；
+- **原图回落链**：图床原图 → 服务端原图 → 服务端预览 → 图片已丢失；原图都不可用时聊天栏显示 [图传] 原图不可用，已改用服务器预览：… [复制路径]；
+- **精简提示**：删除图床发布中/无法连接/发布失败/响应超时/下载回落等过渡提示（静默回落）；保留 [图传] 图片加载失败：<短码> [重试]、[图传] 正在重新加载图片...、[图传] 图片已丢失：<短码> 与下载失败重试；
+- **修复超时重试导致图床重复上传**：timeout（请求可能已被图床处理）/io_error/业务错误/响应缺少 URL 等结果不明的失败不再自动重试，只有连接/DNS/TLS 阶段失败与 HTTP 408/429/503 才重试；默认 imageHost.timeoutMs 调到 15000、imageHost.publishTimeoutSeconds 调到 20；
+- **无 ChatImage 的文本模式**：图床消息显示 [图片 <短码>] [接收] [原图] [拒收]（图片前缀灰白）；[原图] 同样走 图床原图→服务端原图→服务端预览 回落；
+- **配置**：不精简，保留全部 imageHost.* 键；注释/文档去掉第三方品牌与具体接口名示例，mcpTool/mcpFormat/directoryPath 集中放在 MCP 分组；仅配置文件可改项与可命令改项保持不变；
+- 未装本模组的客户端提示改为：如无法显示图片，请联系服主或管理员安装相应插件；
+- 两个 MC 段产物：ImageTransfer-1.20.5+1.20.6-fabric-1.3.0.jar、ImageTransfer-1.21+1.21.1-fabric-1.3.0.jar。
+
+## 1.4.0-beta
+
+- **新增 /img send 系列命令（/imagetransfer 同步支持）**：
+  - /img send <玩家> <图片路径>：图片只发给目标玩家（沿用现有上传策略：imageHost 开启且成功走图床外链，否则回落 relay）；
+  - /img relay <图片路径>：强制走服务端中继、公开发送给全服；
+  - /img relay send <玩家> <图片路径>：强制走服务端中继、私发给指定玩家；
+  - 玩家名支持 Tab 补全；不集成 /tell、/msg、/w；一次只支持一张图；
+- **私发显示**：A 只看到 （[图传] 已悄悄发给 B）（灰白斜体）；B 看到 （A悄悄地说）：（灰白斜体）+ 图片/文本模式按钮；私发失败沿用现有 [图传] 上传失败: <原因>；
+- **拖拽自动填路径**：聊天输入框以 /img send <玩家> 、/img relay 、/img relay send <玩家> （或 /imagetransfer 同款、末尾**已有空格**、尚未填路径）时，拖入单张图片只把路径追加在空格后；不自动补空格、不自动发送；不匹配命令时保持现有拖拽行为；多张只取第一张，路径过长提示；
+- **截图快传**：截图保存消息新增黄色 [复制路径] 按钮（复制截图路径）；
+- **服务端私发 ACL**：私发 relay 媒体记录 owner/recipient，下载入口只允许双方；图床短码限制 HostLookup 只允许双方；私发上传跳过全服无模组提示；新载荷 UploadOptions、PrivateImageSend、PrivateImageNotice、PrivateImageResult（旧客户端不受影响）；
+- **文本模式按钮限时恢复**：无 ChatImage 的图床 host 消息三按钮恢复 	extModeTimeoutSeconds 限时，超时默认 reject 并提示 [图传] 操作超时（配置为 accept 时自动接收预览）；ChatImage 的 [下载原图] 暂不加限时；
+- 两个 MC 段产物：ImageTransfer-1.20.5+1.20.6-fabric-1.4.0-beta.jar、ImageTransfer-1.21+1.21.1-fabric-1.4.0-beta.jar。
+### 1.4.0-beta 测试反馈修正（2026-12-25）
+
+- 文本模式聊天栏为空/普通文字拖入图片时，立即显示 [图传] 上传中… <文件名>（灰白前缀、黄正文）；
+- ChatImage 图床缩略图 [重试]：先显示 [图传] 正在重新加载图片...，成功（图床恢复或回落服务端中继）后**重新发送一次图片消息（CICode）**；仍失败重新给 [重试]，缺失给 图片已丢失，不再无后文；
+- [下载原图] 恢复悬浮提示，relay/host 两种消息均显示 原图较大，下载会缓慢；
+- 缺空格拖拽提示改为 [图传] 需要在玩家名尾部添加空格；
+- 图床复用已有外链、预览发布成功、无预览仅发布原图成功均补 INFO 日志，避免复用缓存时误以为“没有上传图床”。

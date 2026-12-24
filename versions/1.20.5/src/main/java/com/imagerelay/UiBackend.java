@@ -15,10 +15,13 @@ public final class UiBackend {
 
     public static MutableComponent runCommandButton(String label, ChatFormatting color,
                                                     String command, String hover) {
-        return Component.literal(label).withStyle(Style.EMPTY
+        Style style = Style.EMPTY
                 .withColor(color)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, command));
+        if (hover != null && !hover.isEmpty()) {
+            style = style.withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover)));
+        }
+        return Component.literal(label).withStyle(style);
     }
 
     public static MutableComponent copyToClipboardButton(String label, ChatFormatting color,

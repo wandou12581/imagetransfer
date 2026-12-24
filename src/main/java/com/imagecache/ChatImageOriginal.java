@@ -48,4 +48,37 @@ public final class ChatImageOriginal {
             });
         });
     }
+
+    /** 原图不可用时，把缓存里的服务端预览作为一条“预览”消息显示出来。 */
+    public static void showPreview(String id, String baseUrl, Runnable after) {
+        DiskCache cache = ImageCacheMod.CACHE;
+        Path file = cache == null ? null : cache.fileFor(baseUrl + "#preview");
+        if (file == null) {
+            if (after != null) after.run();
+            return;
+        }
+        ImageCacheMod.io().submit(() -> {
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(file);
+            } catch (Exception e) {
+                ImageCacheMod.LOGGER.warn("[ImageCache] 读取预览失败 {}: {}", file, e.toString());
+                Minecraft.getInstance().execute(() -> {
+                    if (after != null) after.run();
+                });
+                return;
+            }
+            Minecraft.getInstance().execute(() -> {
+                String codeUrl = "file:///image_relay/preview/" + id;
+                try {
+                    FileImageHandler.loadFile(bytes, codeUrl);
+                    FileImageHandler.loadFile(bytes, "\\image_relay\\preview\\" + id);
+                } catch (Throwable t) {
+                    ImageCacheMod.LOGGER.warn("[ImageCache] 预览注入失败 {}: {}", codeUrl, t.toString());
+                }
+                TextMode.reportPreviewRendered(file, codeUrl);
+                if (after != null) after.run();
+            });
+        });
+    }
 }

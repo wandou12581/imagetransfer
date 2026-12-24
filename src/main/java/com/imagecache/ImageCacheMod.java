@@ -81,6 +81,8 @@ public class ImageCacheMod implements ClientModInitializer {
                 ClientCommands.cleanup();
                 ChatImageButtons.cleanup();
                 MediaTransfer.tick();
+                HostManager.tick();
+                HostChat.cleanup();
                 Selftest.tick();
                 SkinPrompt.tick();
                 autoReloadCheck();
@@ -129,6 +131,16 @@ public class ImageCacheMod implements ClientModInitializer {
                                 ChatPrefix.of().append(net.minecraft.network.chat.Component.literal(msg)), false);
                     }
                 });
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.HostHello.TYPE,
+                (payload, context) -> HostManager.onHello(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.HostInfo.TYPE,
+                (payload, context) -> MediaTransfer.onHostInfo(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.HostLookupResp.TYPE,
+                (payload, context) -> HostManager.onLookupResp(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.PrivateImageNotice.TYPE,
+                (payload, context) -> PrivateCommands.onNotice(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.PrivateImageResult.TYPE,
+                (payload, context) -> PrivateCommands.onResult(payload));
 
         net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess) -> {
@@ -137,6 +149,8 @@ public class ImageCacheMod implements ClientModInitializer {
 
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register(
                 (handler, sender, client) -> Handled.clear());
+        net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register(
+                (handler, client) -> HostManager.reset());
 
         if (!HAS_CHATIMAGE) {
             LOGGER.info("[ImageTransfer] 客户端未装 ChatImage：进入文本模式（[接收]/[拒收] 按钮 + 自带拖拽上传）。");

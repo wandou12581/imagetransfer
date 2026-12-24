@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * ChatImage 模式：每条图片消息后面补一行绿色 [下载图片]。
+ * ChatImage 模式：每条图片消息后面补一行绿色 [下载原图]。
  * 2 秒内同一个 id 只加一次，避免重复投递/历史重放时刷屏；自己发的图不加。
  */
 public final class ChatImageButtons {

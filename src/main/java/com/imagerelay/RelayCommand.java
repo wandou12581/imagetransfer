@@ -174,8 +174,19 @@ public final class RelayCommand {
             reply(ctx.getSource(), ImageRelay.STORE == null
                     ? "未启用（检查配置或 chatimage 冲突）"
                     : ImageRelay.STORE.status());
+            if (ImageRelay.HOST != null) reply(ctx.getSource(), ImageRelay.HOST.status());
             return 1;
         }));
+        node.then(Commands.literal("host").requires(op())
+                .then(Commands.literal("test").executes(ctx -> {
+                    if (ImageRelay.HOST == null) {
+                        reply(ctx.getSource(), "图床未初始化");
+                        return 0;
+                    }
+                    reply(ctx.getSource(), "正在测试图床…");
+                    ImageRelay.HOST.testUpload(msg -> reply(ctx.getSource(), msg));
+                    return 1;
+                })));
         node.then(Commands.literal("gc").requires(op()).executes(ctx -> {
             if (ImageRelay.STORE == null) {
                 reply(ctx.getSource(), "未启用");

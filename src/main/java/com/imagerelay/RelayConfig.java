@@ -70,6 +70,28 @@ public final class RelayConfig {
     public int skinMaxTotalMB = 64;
     public int skinMaxPerPlayer = 10;
 
+    // ---- 图床（第三方 API，仅服务端）----
+    public boolean imageHostEnabled = false;
+    /** multipart | mcp */
+    public String imageHostRequestType = "multipart";
+    public String imageHostUploadUrl = "";
+    /** 多个头用 ; 分隔，占位 {apiKey} / {apiSecret} */
+    public String imageHostAuthHeader = "";
+    public String imageHostResponseUrlPath = "";
+    public String imageHostApiKey = "";
+    public String imageHostApiSecret = "";
+    public String imageHostProxy = "";
+    public String imageHostDirectoryPath = "";
+    public String imageHostFormField = "file";
+    public String imageHostMcpTool = "upload_image";
+    public String imageHostMcpFormat = "original";
+    public int imageHostTimeoutMs = 15000;
+    public int imageHostMaxAttempts = 3;
+    public int imageHostRetryBackoffMs = 1000;
+    public int imageHostPublishTimeoutSeconds = 20;
+    public int imageHostQueueCapacity = 64;
+    public int imageHostHostIndexRetentionDays = 30;
+
     // ---- 日志 ----
     public String logLevel = "info";
     public boolean logRejectedUploads = true;
@@ -99,6 +121,36 @@ public final class RelayConfig {
 
     public long ttlMillis() {
         return (long) ttlDays * 24L * 3600L * 1000L;
+    }
+
+    public boolean imageHostIsMcp() {
+        return "mcp".equalsIgnoreCase(imageHostRequestType);
+    }
+
+    /** 图床配置是否完整可用；不可用时不会走图床，继续走现有中继。 */
+    public boolean imageHostActive() {
+        if (!imageHostEnabled) return false;
+        if (imageHostUploadUrl == null || imageHostUploadUrl.isBlank()) return false;
+        if (imageHostIsMcp()) {
+            return imageHostApiKey != null && !imageHostApiKey.isBlank();
+        }
+        if (!"multipart".equalsIgnoreCase(imageHostRequestType)) return false;
+        return imageHostResponseUrlPath != null && !imageHostResponseUrlPath.isBlank();
+    }
+
+    public String imageHostConfigProblem() {
+        if (!imageHostEnabled) return "未启用";
+        if (imageHostUploadUrl == null || imageHostUploadUrl.isBlank()) return "缺少 imageHost.uploadUrl";
+        if (!imageHostIsMcp() && !"multipart".equalsIgnoreCase(imageHostRequestType)) {
+            return "imageHost.requestType 只能是 multipart 或 mcp";
+        }
+        if (imageHostIsMcp() && (imageHostApiKey == null || imageHostApiKey.isBlank())) {
+            return "缺少 imageHost.apiKey";
+        }
+        if (!imageHostIsMcp() && (imageHostResponseUrlPath == null || imageHostResponseUrlPath.isBlank())) {
+            return "缺少 imageHost.responseUrlPath";
+        }
+        return "";
     }
 
     /** 每 tick 的字节预算。 */
@@ -175,6 +227,24 @@ public final class RelayConfig {
                     case "skinTtlDays" -> skinTtlDays = integer(v, skinTtlDays);
                     case "skinMaxTotalMB" -> skinMaxTotalMB = integer(v, skinMaxTotalMB);
                     case "skinMaxPerPlayer" -> skinMaxPerPlayer = integer(v, skinMaxPerPlayer);
+                    case "imageHost.enabled" -> imageHostEnabled = bool(v, imageHostEnabled);
+                    case "imageHost.requestType" -> imageHostRequestType = v;
+                    case "imageHost.uploadUrl" -> imageHostUploadUrl = v;
+                    case "imageHost.authHeader" -> imageHostAuthHeader = v;
+                    case "imageHost.responseUrlPath" -> imageHostResponseUrlPath = v;
+                    case "imageHost.apiKey" -> imageHostApiKey = v;
+                    case "imageHost.apiSecret" -> imageHostApiSecret = v;
+                    case "imageHost.proxy" -> imageHostProxy = v;
+                    case "imageHost.directoryPath" -> imageHostDirectoryPath = v;
+                    case "imageHost.formField" -> imageHostFormField = v;
+                    case "imageHost.mcpTool" -> imageHostMcpTool = v;
+                    case "imageHost.mcpFormat" -> imageHostMcpFormat = v;
+                    case "imageHost.timeoutMs" -> imageHostTimeoutMs = integer(v, imageHostTimeoutMs);
+                    case "imageHost.maxAttempts" -> imageHostMaxAttempts = integer(v, imageHostMaxAttempts);
+                    case "imageHost.retryBackoffMs" -> imageHostRetryBackoffMs = integer(v, imageHostRetryBackoffMs);
+                    case "imageHost.publishTimeoutSeconds" -> imageHostPublishTimeoutSeconds = integer(v, imageHostPublishTimeoutSeconds);
+                    case "imageHost.queueCapacity" -> imageHostQueueCapacity = integer(v, imageHostQueueCapacity);
+                    case "imageHost.hostIndexRetentionDays" -> imageHostHostIndexRetentionDays = integer(v, imageHostHostIndexRetentionDays);
                     case "logLevel" -> logLevel = v;
                     case "logRejectedUploads" -> logRejectedUploads = bool(v, logRejectedUploads);
                     default -> unknown.put(k, v);
@@ -208,6 +278,18 @@ public final class RelayConfig {
         skinTtlDays = clamp(skinTtlDays, 0, 3650);
         skinMaxTotalMB = clamp(skinMaxTotalMB, 0, 4096);
         skinMaxPerPlayer = clamp(skinMaxPerPlayer, 1, 500);
+        imageHostRequestType = imageHostRequestType == null ? "multipart" : imageHostRequestType.trim();
+        if (!"mcp".equalsIgnoreCase(imageHostRequestType)) imageHostRequestType = "multipart";
+        else imageHostRequestType = "mcp";
+        if (imageHostFormField == null || imageHostFormField.isBlank()) imageHostFormField = "file";
+        if (imageHostMcpTool == null || imageHostMcpTool.isBlank()) imageHostMcpTool = "upload_image";
+        if (imageHostMcpFormat == null) imageHostMcpFormat = "original";
+        imageHostTimeoutMs = clamp(imageHostTimeoutMs, 1000, 120000);
+        imageHostMaxAttempts = clamp(imageHostMaxAttempts, 1, 10);
+        imageHostRetryBackoffMs = clamp(imageHostRetryBackoffMs, 0, 60000);
+        imageHostPublishTimeoutSeconds = clamp(imageHostPublishTimeoutSeconds, 3, 120);
+        imageHostQueueCapacity = clamp(imageHostQueueCapacity, 1, 1024);
+        imageHostHostIndexRetentionDays = clamp(imageHostHostIndexRetentionDays, 0, 3650);
     }
 
     public void write(Path file) {
@@ -303,6 +385,43 @@ public final class RelayConfig {
         sb.append("skinMaxTotalMB = ").append(skinMaxTotalMB).append('\n');
         sb.append("# 每人最多保留的皮肤数\n");
         sb.append("skinMaxPerPlayer = ").append(skinMaxPerPlayer).append('\n');
+
+        sb.append("# ---------- 图床（第三方 API，仅服务端）----------\n");
+        sb.append("# 以下键只能改配置文件（不能用命令）：\n");
+        sb.append("# enabled / requestType / uploadUrl / authHeader / responseUrlPath / apiKey / apiSecret /\n");
+        sb.append("# proxy / formField / mcpTool / mcpFormat / directoryPath\n");
+        sb.append("# 默认关闭；开启后服务端接收上传再转图床，观看走图床外链，失败回落本地中继\n");
+        sb.append("imageHost.enabled = ").append(imageHostEnabled).append('\n');
+        sb.append("# 上传协议：multipart（表单上传）| mcp（通过工具调用接口上传）\n");
+        sb.append("imageHost.requestType = ").append(imageHostRequestType).append('\n');
+        sb.append("# 上传接口地址\n");
+        sb.append("imageHost.uploadUrl = ").append(imageHostUploadUrl).append('\n');
+        sb.append("# 认证头模板；多个头用 ; 分隔，占位 {apiKey} / {apiSecret}；留空时 mcp 默认 Authorization: Bearer {apiKey}\n");
+        sb.append("imageHost.authHeader = ").append(imageHostAuthHeader).append('\n');
+        sb.append("# 从 JSON 响应取外链的字段路径（multipart 必填，如 data.url；mcp 默认 result.structuredContent.url）\n");
+        sb.append("imageHost.responseUrlPath = ").append(imageHostResponseUrlPath).append('\n');
+        sb.append("# API 密钥；仅配置文件，日志不输出、命令 list 不显示\n");
+        sb.append("imageHost.apiKey = ").append(imageHostApiKey).append('\n');
+        sb.append("# 第二密钥；可为空（认证头占位 {apiSecret} 时使用）\n");
+        sb.append("imageHost.apiSecret = ").append(imageHostApiSecret).append('\n');
+        sb.append("# 服务端访问图床用的 HTTP(S) 代理，可空（如 http://127.0.0.1:7897）\n");
+        sb.append("imageHost.proxy = ").append(imageHostProxy).append('\n');
+        sb.append("# multipart 专用：表单文件字段名（默认 file）\n");
+        sb.append("imageHost.formField = ").append(imageHostFormField).append('\n');
+        sb.append("# ---------- MCP 专用 ----------\n");
+        sb.append("# 工具名（保持默认即可）\n");
+        sb.append("imageHost.mcpTool = ").append(imageHostMcpTool).append('\n');
+        sb.append("# format 参数（默认 original；留空则不传）\n");
+        sb.append("imageHost.mcpFormat = ").append(imageHostMcpFormat).append('\n');
+        sb.append("# 目标目录（留空=服务端默认）\n");
+        sb.append("imageHost.directoryPath = ").append(imageHostDirectoryPath).append('\n');
+        sb.append("# 以下运行参数也可用 /imagetransfer server set 修改\n");
+        sb.append("imageHost.timeoutMs = ").append(imageHostTimeoutMs).append('\n');
+        sb.append("imageHost.maxAttempts = ").append(imageHostMaxAttempts).append('\n');
+        sb.append("imageHost.retryBackoffMs = ").append(imageHostRetryBackoffMs).append('\n');
+        sb.append("imageHost.publishTimeoutSeconds = ").append(imageHostPublishTimeoutSeconds).append('\n');
+        sb.append("imageHost.queueCapacity = ").append(imageHostQueueCapacity).append('\n');
+        sb.append("imageHost.hostIndexRetentionDays = ").append(imageHostHostIndexRetentionDays).append('\n');
 
         sb.append("# ---------- 日志 ----------\n");
         sb.append("logLevel = ").append(logLevel).append('\n');

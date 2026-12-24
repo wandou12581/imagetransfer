@@ -51,7 +51,10 @@ public final class ScreenshotLink {
 
         MutableComponent button = com.imagerelay.Ui.runCommandButton("[发送截图]", ChatFormatting.GREEN,
                 "/it shot", "发送这张截图到聊天栏");
-        return message.copy().append(Component.literal(" ")).append(button);
+        MutableComponent copy = com.imagerelay.Ui.copyToClipboardButton("[复制路径]", ChatFormatting.YELLOW,
+                path, "复制截图路径");
+        return message.copy().append(Component.literal(" ")).append(button)
+                .append(Component.literal(" ")).append(copy);
     }
 
     /** 递归查找指向 screenshots/*.png 的 OPEN_FILE（含 TranslatableContents 的参数）。 */
@@ -112,8 +115,8 @@ public final class ScreenshotLink {
             return;
         }
         state = State.SENDING;
-        ImgCommand.uploadPath(path, result -> {
-            if (com.imagerelay.net.MediaIds.isSafeId(result)) {
+        ImgCommand.uploadPath(path, outcome -> {
+            if (outcome != null && outcome.ok) {
                 state = State.SENT;
             } else {
                 state = State.READY;

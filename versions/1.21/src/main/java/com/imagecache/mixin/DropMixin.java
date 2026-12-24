@@ -1,10 +1,15 @@
 package com.imagecache.mixin;
 
 import com.imagecache.ImageCacheMod;
+import com.imagecache.ChatPrefix;
+import com.imagecache.PrivateCommands;
 import com.imagecache.TextMode;
+import com.imagecache.mixin.ChatScreenAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -22,10 +27,21 @@ public class DropMixin {
 
     @Inject(method = "onDrop", at = @At("HEAD"), cancellable = true)
     private void imagecache$onDrop(long window, List<Path> paths, int invalidCount, CallbackInfo ci) {
-        if (ImageCacheMod.HAS_CHATIMAGE) return;
         if (!ImageCacheMod.enabled()) return;
         Minecraft mc = Minecraft.getInstance();
         if (!(mc.screen instanceof ChatScreen)) return;
+        var box = ((ChatScreenAccessor) (Object) mc.screen).imagecache$getInput();
+        PrivateCommands.DropResult dropped = PrivateCommands.handleDrop(box.getValue(), paths);
+        if (dropped.handled()) {
+            if (dropped.newValue() != null) box.setValue(dropped.newValue());
+            if (dropped.notice() != null && mc.player != null) {
+                mc.player.displayClientMessage(ChatPrefix.of().append(
+                        Component.literal(dropped.notice()).withStyle(ChatFormatting.YELLOW)), false);
+            }
+            ci.cancel();
+            return;
+        }
+        if (ImageCacheMod.HAS_CHATIMAGE) return;
         TextMode.sendPaths(paths);
         ci.cancel();
     }

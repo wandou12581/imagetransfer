@@ -21,7 +21,7 @@ import java.util.function.Consumer;
 
 /**
  * 客户端媒体上传/下载状态机（协议结构参考 AtomChat，MIT）。
- * 下载：串行队列 + 按 id 合并请求 + 成功/失败回调；默认先取预览，缺预览自动回落原图。
+ * 下载：串行队列 + 按 id 合并请求 + 成功/失败回调；有图床外链时先试图床，失败回落服务端中继。
  */
 public final class MediaTransfer {
 
@@ -30,6 +30,41 @@ public final class MediaTransfer {
     private static final Map<UUID, Consumer<String>> UPLOAD_CALLBACKS = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> UPLOAD_CREATED = new ConcurrentHashMap<>();
     private static final Map<String, FetchState> FETCHES = new ConcurrentHashMap<>();
+
+    private static final class UploadCtx {
+        final UUID uploadId;
+        final Consumer<UploadOutcome> callback;
+        final byte[] preview;
+        final String fileName;
+        final boolean relayOnly;
+        final boolean privateSend;
+
+        UploadCtx(UUID uploadId, Consumer<UploadOutcome> callback, byte[] preview, String fileName,
+                  boolean relayOnly, boolean privateSend) {
+            this.uploadId = uploadId;
+            this.callback = callback;
+            this.preview = preview;
+            this.fileName = fileName;
+            this.relayOnly = relayOnly;
+            this.privateSend = privateSend;
+        }
+    }
+
+    private static final class Waiter {
+        final String mediaId;
+        final Consumer<UploadOutcome> callback;
+        final long deadline;
+
+        Waiter(String mediaId, Consumer<UploadOutcome> callback, long deadline) {
+            this.mediaId = mediaId;
+            this.callback = callback;
+            this.deadline = deadline;
+        }
+    }
+
+    private static final Map<UUID, UploadCtx> ORIGINALS = new ConcurrentHashMap<>();
+    private static final Map<UUID, Waiter> WAITERS = new ConcurrentHashMap<>();
+    private static final long HOST_WAIT_MS = 25_000L;
 
     private static final Deque<Req> QUEUE = new ArrayDeque<>();
     private static Req current;
@@ -44,6 +79,10 @@ public final class MediaTransfer {
         final boolean saveOnly;
         final List<Runnable> oks = new ArrayList<>();
         final List<Consumer<String>> fails = new ArrayList<>();
+        boolean hostTried;
+        boolean waitingHost;
+        boolean forceServer;
+        boolean noOriginalFallback;
 
         Req(String id, String url, boolean preview, boolean saveOnly) {
             this.id = id;
@@ -58,23 +97,29 @@ public final class MediaTransfer {
 
     // ---------------------------------------------------------------- 上传
 
-    public static void upload(Path file, Consumer<String> callback) {
+    public static void upload(Path file, Consumer<UploadOutcome> callback) {
         boolean withPreview = ImageCacheMod.CONFIG == null || ImageCacheMod.CONFIG.previewEnabled;
         upload(file, withPreview, callback);
     }
 
-    public static void upload(Path file, boolean withPreview, Consumer<String> callback) {
+    public static void upload(Path file, boolean withPreview, Consumer<UploadOutcome> callback) {
+        upload(file, withPreview, false, false, callback);
+    }
+
+    /** relayOnly=true 时服务端不发布图床；privateSend=true 时存储跳过全服无模组提示。 */
+    public static void upload(Path file, boolean withPreview, boolean relayOnly, boolean privateSend,
+                              Consumer<UploadOutcome> callback) {
         ImageCacheMod.io().submit(() -> {
             long max = (long) ImageCacheMod.CONFIG.maxFileMB * 1024 * 1024;
             try {
                 long size = Files.size(file);
                 if (size <= 0 || size > max) {
-                    MC.execute(() -> callback.accept("too_large"));
+                    MC.execute(() -> callback.accept(UploadOutcome.fail("too_large")));
                     return;
                 }
             } catch (IOException e) {
                 ImageCacheMod.LOGGER.warn("[ImageCache] 读取文件失败 {}: {}", file, e.getMessage());
-                MC.execute(() -> callback.accept("io"));
+                MC.execute(() -> callback.accept(UploadOutcome.fail("io")));
                 return;
             }
             byte[] bytes;
@@ -82,12 +127,12 @@ public final class MediaTransfer {
                 bytes = Files.readAllBytes(file);
             } catch (IOException e) {
                 ImageCacheMod.LOGGER.warn("[ImageCache] 读取文件失败 {}: {}", file, e.getMessage());
-                MC.execute(() -> callback.accept("io"));
+                MC.execute(() -> callback.accept(UploadOutcome.fail("io")));
                 return;
             }
             String ext = MediaIds.extensionOf(bytes);
             if (ext == null) {
-                MC.execute(() -> callback.accept("not_image"));
+                MC.execute(() -> callback.accept(UploadOutcome.fail("not_image")));
                 return;
             }
             byte[] preview = null;
@@ -105,19 +150,10 @@ public final class MediaTransfer {
                         finalPreview.length / 1024, bytes.length / 1024);
             }
             UUID uploadId = UUID.randomUUID();
-            UPLOAD_CALLBACKS.put(uploadId, id -> {
-                if (MediaIds.isSafeId(id)) {
-                    OwnImages.add(id);
-                    if (finalPreview != null) {
-                        UUID previewId = UUID.randomUUID();
-                        previewCallback(previewId, id);
-                        MC.execute(() -> sendUpload(previewId, "preview", finalPreview, true, id));
-                    }
-                }
-                callback.accept(id);
-            });
+            String fileName = file.getFileName() == null ? "image" : file.getFileName().toString();
+            ORIGINALS.put(uploadId, new UploadCtx(uploadId, callback, finalPreview, fileName,
+                    relayOnly, privateSend));
             UPLOAD_CREATED.put(uploadId, System.currentTimeMillis());
-            String fileName = file.getFileName().toString();
             MC.execute(() -> sendUpload(uploadId, fileName, bytes, false, ""));
         });
     }
@@ -135,6 +171,12 @@ public final class MediaTransfer {
 
     private static void sendUpload(UUID uploadId, String name, byte[] bytes, boolean preview, String parentId) {
         try {
+            if (!preview) {
+                UploadCtx ctx = ORIGINALS.get(uploadId);
+                boolean relayOnly = ctx != null && ctx.relayOnly;
+                boolean privateSend = ctx != null && ctx.privateSend;
+                ClientPlayNetworking.send(new MediaPayloads.UploadOptions(uploadId, relayOnly, privateSend));
+            }
             ClientPlayNetworking.send(new MediaPayloads.UploadStart(uploadId, name, bytes.length, preview, parentId));
             for (int offset = 0; offset < bytes.length; offset += MediaIds.CHUNK_BYTES) {
                 int len = Math.min(MediaIds.CHUNK_BYTES, bytes.length - offset);
@@ -145,6 +187,8 @@ public final class MediaTransfer {
         } catch (Throwable t) {
             ImageCacheMod.LOGGER.warn("[ImageCache] 上传发送失败: {}", t.toString());
             UPLOAD_CREATED.remove(uploadId);
+            UploadCtx ctx = ORIGINALS.remove(uploadId);
+            if (ctx != null) ctx.callback.accept(UploadOutcome.fail("send_failed"));
             Consumer<String> cb = UPLOAD_CALLBACKS.remove(uploadId);
             if (cb != null) cb.accept("send_failed");
         }
@@ -152,6 +196,34 @@ public final class MediaTransfer {
 
     public static void onUploadResult(MediaPayloads.UploadResult result) {
         UPLOAD_CREATED.remove(result.uploadId());
+        UploadCtx ctx = ORIGINALS.remove(result.uploadId());
+        if (ctx != null) {
+            String id = result.mediaId();
+            if (id == null || id.isEmpty()) {
+                String err = result.error() == null ? "" : result.error();
+                ctx.callback.accept(UploadOutcome.fail(err.isEmpty() ? "error" : "error:" + err));
+                return;
+            }
+            OwnImages.add(id);
+            if (ctx.preview != null) {
+                UUID previewId = UUID.randomUUID();
+                previewCallback(previewId, id);
+                MC.execute(() -> sendUpload(previewId, "preview", ctx.preview, true, id));
+            }
+            if (!ctx.relayOnly && HostManager.isActive()) {
+                if (ctx.preview == null) {
+                    try {
+                        ClientPlayNetworking.send(new MediaPayloads.HostNoPreview(ctx.uploadId, id));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                WAITERS.put(ctx.uploadId, new Waiter(id, ctx.callback,
+                        System.currentTimeMillis() + HOST_WAIT_MS));
+                return;
+            }
+            ctx.callback.accept(UploadOutcome.relay(id));
+            return;
+        }
         Consumer<String> cb = UPLOAD_CALLBACKS.remove(result.uploadId());
         if (cb == null) return;
         String id = result.mediaId();
@@ -162,9 +234,26 @@ public final class MediaTransfer {
         }
     }
 
+    /** S2C HostInfo：上传的图床结果由服务端权威决定。 */
+    public static void onHostInfo(MediaPayloads.HostInfo info) {
+        if (info == null || info.uploadId() == null) return;
+        Waiter w = WAITERS.remove(info.uploadId());
+        if (w == null) return;
+        MC.execute(() -> {
+            if (info.mode() == MediaPayloads.HostInfo.MODE_HOST && MediaIds.isSafeId(info.mediaId())
+                    && info.shortCode() != null && !info.shortCode().isEmpty()
+                    && info.previewUrl() != null && !info.previewUrl().isEmpty()) {
+                HostManager.rememberOwn(info.shortCode(), info.mediaId());
+                HostManager.rememberUrls(info.mediaId(), info.previewUrl(), "");
+                w.callback.accept(UploadOutcome.host(info.mediaId(), info.shortCode(), info.previewUrl()));
+            } else {
+                w.callback.accept(UploadOutcome.relay(w.mediaId));
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- 下载
 
-    /** ChatImage 模式：识别到 relay url 时调用。 */
     public static void fetch(String mediaId, String url) {
         submit(mediaId, url, false, null, null);
     }
@@ -183,9 +272,25 @@ public final class MediaTransfer {
         submit0(new Req(id, url, false, true), ok, fail);
     }
 
+    /** 原图缺失回落：强制从服务端拉预览，并在文本模式按预览保存（预览缓存键 url + "#preview"）。 */
+    public static void submitServerPreview(String id, String url, Runnable ok, Consumer<String> fail) {
+        Req req = new Req(id, url, true, false);
+        req.forceServer = true;
+        req.noOriginalFallback = true;
+        submit0(req, ok, fail);
+    }
+
+    /** 原图缺失回落：强制从服务端拉预览并存盘（ChatImage 模式随后用 ChatImageOriginal.showPreview 显示）。 */
+    public static void submitServerPreviewSave(String id, String url, Runnable ok, Consumer<String> fail) {
+        Req req = new Req(id, url, true, true);
+        req.forceServer = true;
+        req.noOriginalFallback = true;
+        submit0(req, ok, fail);
+    }
+
     private static void submit0(Req req, Runnable ok, Consumer<String> fail) {
         if (req.id == null || req.id.isEmpty()) return;
-        Req existing = find(req.id, req.preview, req.saveOnly);
+        Req existing = find(req.id, req.preview, req.saveOnly, req.forceServer, req.noOriginalFallback);
         if (existing != null) {
             if (ok != null) existing.oks.add(ok);
             if (fail != null) existing.fails.add(fail);
@@ -197,11 +302,14 @@ public final class MediaTransfer {
         pump();
     }
 
-    private static Req find(String id, boolean preview, boolean saveOnly) {
+    private static Req find(String id, boolean preview, boolean saveOnly, boolean forceServer,
+                            boolean noOriginalFallback) {
         if (current != null && current.id.equals(id) && current.preview == preview
-                && current.saveOnly == saveOnly) return current;
+                && current.saveOnly == saveOnly && current.forceServer == forceServer
+                && current.noOriginalFallback == noOriginalFallback) return current;
         for (Req r : QUEUE) {
-            if (r.id.equals(id) && r.preview == preview && r.saveOnly == saveOnly) return r;
+            if (r.id.equals(id) && r.preview == preview && r.saveOnly == saveOnly
+                    && r.forceServer == forceServer && r.noOriginalFallback == noOriginalFallback) return r;
         }
         return null;
     }
@@ -213,6 +321,31 @@ public final class MediaTransfer {
         current = req;
         currentSince = System.currentTimeMillis();
         FETCHES.put(req.id, new FetchState(req.url));
+        startHostOrServer(req);
+    }
+
+    private static void startHostOrServer(Req req) {
+        if (!req.hostTried && !req.forceServer) {
+            String hostUrl = HostManager.hostUrl(req.id, req.preview);
+            if (hostUrl != null && !hostUrl.isEmpty()) {
+                req.hostTried = true;
+                req.waitingHost = true;
+                HostManager.httpGet(hostUrl, bytes -> MC.execute(() -> {
+                    if (current != req) return;
+                    req.waitingHost = false;
+                    completeWithBytes(req, bytes);
+                }), reason -> MC.execute(() -> {
+                    if (current != req) return;
+                    req.waitingHost = false;
+                    sendServerRequest(req);
+                }));
+                return;
+            }
+        }
+        sendServerRequest(req);
+    }
+
+    private static void sendServerRequest(Req req) {
         try {
             if (req.preview) {
                 ClientPlayNetworking.send(new MediaPayloads.PreviewRequest(req.id));
@@ -231,18 +364,31 @@ public final class MediaTransfer {
         pump();
     }
 
-    /** 每秒调用：下载卡住时放弃并通知失败。 */
+    /** 每秒调用：下载卡住 / 上传等待超时时放弃并通知失败。 */
     public static void tick() {
         long now = System.currentTimeMillis();
-        // 上传回调兜底超时：服务端不回包（断线/丢包）时清理残留，避免 map 无限增长
         for (var it = UPLOAD_CREATED.entrySet().iterator(); it.hasNext(); ) {
             var e = it.next();
             if (now - e.getValue() < 60_000L) continue;
             it.remove();
+            UploadCtx ctx = ORIGINALS.remove(e.getKey());
+            if (ctx != null) MC.execute(() -> ctx.callback.accept(UploadOutcome.fail("timeout")));
             Consumer<String> cb = UPLOAD_CALLBACKS.remove(e.getKey());
             if (cb != null) MC.execute(() -> cb.accept("timeout"));
         }
-        if (current == null) return;
+        for (var it = WAITERS.entrySet().iterator(); it.hasNext(); ) {
+            var e = it.next();
+            Waiter w = e.getValue();
+            if (now < w.deadline) continue;
+            it.remove();
+            MC.execute(() -> {
+                w.callback.accept(UploadOutcome.relay(w.mediaId));
+            });
+        }
+        if (current == null) {
+            // 可恢复的 host 超时：如果 host 下载卡住，tick 里直接交给现有 30s 逻辑处理
+            return;
+        }
         if (now - currentSince < FETCH_TIMEOUT_MS) return;
         ImageCacheMod.LOGGER.warn("[ImageCache] 下载超时: {}", current.id);
         failCurrent("timeout");
@@ -275,6 +421,8 @@ public final class MediaTransfer {
     }
 
     public static void onData(MediaPayloads.Data data) {
+        Req req = current;
+        if (req == null || req.waitingHost) return;
         FetchState state = FETCHES.get(data.mediaId());
         if (state == null) return;
         if (!state.accept(data)) {
@@ -282,11 +430,13 @@ public final class MediaTransfer {
             return;
         }
         if (!state.complete()) return;
-        byte[] bytes = state.bytes();
-        String url = state.url();
-        Req req = current;
-        boolean preview = req != null && req.preview;
-        boolean saveOnly = req != null && req.saveOnly;
+        completeWithBytes(req, state.bytes());
+    }
+
+    private static void completeWithBytes(Req req, byte[] bytes) {
+        String url = req.url;
+        boolean preview = req.preview;
+        boolean saveOnly = req.saveOnly;
         finish();
         if (!ImageCacheMod.HAS_CHATIMAGE || saveOnly) {
             String key = preview ? url + "#preview" : url;
@@ -298,17 +448,15 @@ public final class MediaTransfer {
                 MC.execute(() -> {
                     if (stored && file != null) {
                         if (!ImageCacheMod.HAS_CHATIMAGE) {
-                            TextMode.reportSaved(data.mediaId(), file, false, preview);
+                            TextMode.reportSaved(req.id, file, false, preview);
                         }
-                        if (req != null) {
-                            for (Runnable r : req.oks) {
-                                try {
-                                    r.run();
-                                } catch (Throwable ignored) {
-                                }
+                        for (Runnable r : req.oks) {
+                            try {
+                                r.run();
+                            } catch (Throwable ignored) {
                             }
                         }
-                    } else if (req != null) {
+                    } else {
                         String why = stored ? "cache_write" : "disk_full";
                         for (Consumer<String> f : req.fails) f.accept(why);
                     }
@@ -328,12 +476,10 @@ public final class MediaTransfer {
                         (long) ImageCacheMod.CONFIG.maxFileMB * 1024 * 1024,
                         (long) ImageCacheMod.CONFIG.minFreeDiskGB * 1024 * 1024 * 1024));
             }
-            if (req != null) {
-                for (Runnable r : req.oks) {
-                    try {
-                        r.run();
-                    } catch (Throwable ignored) {
-                    }
+            for (Runnable r : req.oks) {
+                try {
+                    r.run();
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -342,7 +488,7 @@ public final class MediaTransfer {
     public static void onMissing(MediaPayloads.Missing missing) {
         Req req = current;
         if (req == null || !req.id.equals(missing.mediaId())) return;
-        if (req.preview) {
+        if (req.preview && !req.noOriginalFallback) {
             // 没有预览 → 同一个请求回落原图
             current = null;
             FETCHES.remove(req.id);

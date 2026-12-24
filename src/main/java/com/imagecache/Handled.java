@@ -23,6 +23,7 @@ public final class Handled {
     private static final Map<String, State> STATES = new ConcurrentHashMap<>();
     private static final Map<String, Long> DEADLINES = new ConcurrentHashMap<>();
     private static final java.util.Set<String> DOWNLOADING = ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<String> TRACKED = ConcurrentHashMap.newKeySet();
     private static final int LIMIT = 5000;
 
     private Handled() {
@@ -32,6 +33,7 @@ public final class Handled {
     public static void track(String token, String id) {
         int seconds = ImageCacheMod.CONFIG == null ? 0 : ImageCacheMod.CONFIG.textModeTimeoutSeconds;
         if (seconds <= 0) return;
+        TRACKED.add(token);
         DEADLINES.put(token, System.currentTimeMillis() + seconds * 1000L);
     }
 
@@ -71,8 +73,14 @@ public final class Handled {
             if ("accept".equalsIgnoreCase(action)) {
                 String id = lastId(token);
                 STATES.put(token, State.PREVIEW);
-                TextMode.reportDownloading(id, true);
-                ClientCommands.acceptInternal(id);
+                if (id.startsWith("host:")) {
+                    String shortCode = id.substring("host:".length());
+                    TextMode.reportDownloading(shortCode, true);
+                    ClientCommands.acceptInternalHost(shortCode);
+                } else {
+                    TextMode.reportDownloading(id, true);
+                    ClientCommands.acceptInternal(id);
+                }
             } else {
                 IDS.remove(token);
                 STATES.put(token, State.REJECTED);
@@ -98,6 +106,7 @@ public final class Handled {
         DEADLINES.clear();
         IDS.clear();
         DOWNLOADING.clear();
+        TRACKED.clear();
     }
 
     public static String status() {
@@ -119,7 +128,7 @@ public final class Handled {
         if (token == null) return;
         DOWNLOADING.remove(token);
         // 失败后没有终态时重新计时，给玩家重试窗口
-        if (!STATES.containsKey(token)) {
+        if (!STATES.containsKey(token) && TRACKED.contains(token)) {
             int seconds = ImageCacheMod.CONFIG == null ? 0 : ImageCacheMod.CONFIG.textModeTimeoutSeconds;
             if (seconds > 0) {
                 DEADLINES.put(token, System.currentTimeMillis() + seconds * 1000L);

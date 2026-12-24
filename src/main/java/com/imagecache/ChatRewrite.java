@@ -65,7 +65,7 @@ public final class ChatRewrite {
 
     private static void uploadAll(ClientPacketListener listener, String message,
                                   List<PathScanner.Hit> hits, int index,
-                                  Map<PathScanner.Hit, String> replaced) {
+                                  Map<PathScanner.Hit, UploadOutcome> replaced) {
         Minecraft mc = Minecraft.getInstance();
         if (index >= hits.size()) {
             resend(listener, apply(message, replaced));
@@ -77,23 +77,32 @@ public final class ChatRewrite {
                     ChatPrefix.of().append(Component.literal("上传中 " + (index + 1) + "/" + hits.size() + " …")
                             .withStyle(ChatFormatting.YELLOW)), true);
         }
-        MediaTransfer.upload(Path.of(hit.path()), result -> {
-            if (!MediaIds.isSafeId(result)) {
-                fail("上传失败(" + result + ")");
+        MediaTransfer.upload(Path.of(hit.path()), outcome -> {
+            if (outcome == null || !outcome.ok) {
+                fail("上传失败(" + (outcome == null ? "error" : outcome.error) + ")");
                 return;
             }
-            replaced.put(hit, MediaIds.urlFor(result));
+            replaced.put(hit, outcome);
             uploadAll(listener, message, hits, index + 1, replaced);
         });
     }
 
-    private static String apply(String message, Map<PathScanner.Hit, String> replaced) {
+    private static String apply(String message, Map<PathScanner.Hit, UploadOutcome> replaced) {
         StringBuilder sb = new StringBuilder(message);
-        List<Map.Entry<PathScanner.Hit, String>> entries = new ArrayList<>(replaced.entrySet());
-        entries.sort(Comparator.comparingInt((Map.Entry<PathScanner.Hit, String> e) ->
+        List<Map.Entry<PathScanner.Hit, UploadOutcome>> entries = new ArrayList<>(replaced.entrySet());
+        entries.sort(Comparator.comparingInt((Map.Entry<PathScanner.Hit, UploadOutcome> e) ->
                 e.getKey().start()).reversed());
-        for (Map.Entry<PathScanner.Hit, String> e : entries) {
-            sb.replace(e.getKey().start(), e.getKey().end(), e.getValue());
+        for (Map.Entry<PathScanner.Hit, UploadOutcome> e : entries) {
+            PathScanner.Hit hit = e.getKey();
+            UploadOutcome outcome = e.getValue();
+            boolean inCode = message.lastIndexOf("[[CICode", hit.start()) > message.lastIndexOf("]]", hit.start());
+            String replacement;
+            if (inCode) {
+                replacement = outcome.isHost() ? outcome.urlValue() : MediaIds.urlFor(outcome.mediaId);
+            } else {
+                replacement = outcome.isHost() ? outcome.chatText() : MediaIds.urlFor(outcome.mediaId);
+            }
+            sb.replace(hit.start(), hit.end(), replacement);
         }
         return sb.toString();
     }

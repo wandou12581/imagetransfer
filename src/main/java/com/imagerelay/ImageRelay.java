@@ -1,6 +1,7 @@
 package com.imagerelay;
 
 import com.imagerelay.net.MediaPayloads;
+import com.imagerelay.host.ImageHostService;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -34,6 +35,8 @@ public class ImageRelay implements ModInitializer {
     public static RelayStore STORE;
     public static MediaStore MEDIA;
     public static SkinStore SKINS;
+    public static ImageHostService HOST;
+    public static PrivateImageService PRIVATE;
     static TransferManager TRANSFERS;
 
     private static Path configPath;
@@ -55,6 +58,9 @@ public class ImageRelay implements ModInitializer {
 
         // 旧目录迁移（服务端/客户端分目录）
         Paths.migrateLayout(gameDir);
+
+        HOST = new ImageHostService(CONFIG, gameDir);
+        PRIVATE = new PrivateImageService(gameDir);
 
         // ---- 媒体托管（自家协议，和 chatimage:* 不冲突，始终启用）----
         MEDIA = new MediaStore(CONFIG, gameDir);
@@ -83,6 +89,22 @@ public class ImageRelay implements ModInitializer {
         ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.SkinUpload.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             run(player.getServer(), () -> onSkinUpload(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.HostNoPreview.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(player.getServer(), () -> HOST.noPreview(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.HostLookup.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(player.getServer(), () -> HOST.lookup(player, payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.UploadOptions.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(player.getServer(), () -> MEDIA.onUploadOptions(payload));
+        });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.PrivateImageSend.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(player.getServer(), () -> PRIVATE.send(player, payload));
         });
 
         // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
@@ -114,10 +136,13 @@ public class ImageRelay implements ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            HOST.bind(server);
+            PRIVATE.bind(server);
             MEDIA.bind(server);
             if (STORE != null) STORE.bind(server, TRANSFERS);
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            HOST.tick();
             MEDIA.tick();
             if (STORE != null) {
                 STORE.tick();
@@ -129,10 +154,14 @@ public class ImageRelay implements ModInitializer {
             }
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            HOST.onPlayerQuit(handler.player.getUUID());
             MEDIA.forgetPlayer(handler.player.getUUID());
             if (STORE != null) STORE.onPlayerQuit(handler.player.getUUID());
         });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> HOST.sendHello(handler.player));
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            HOST.shutdown();
+            PRIVATE.shutdown();
             if (STORE != null) STORE.shutdown();
         });
 
@@ -177,6 +206,10 @@ public class ImageRelay implements ModInitializer {
         if (TRANSFERS != null) TRANSFERS.setConfig(fresh);
         if (MEDIA != null) MEDIA.setConfig(fresh);
         if (SKINS != null) SKINS.setConfig(fresh);
+        if (HOST != null) {
+            HOST.setConfig(fresh);
+            HOST.broadcastHello();
+        }
         rememberConfigMtime();
         String extra = fresh.storagePath.equals(oldPath) ? "" : "（storagePath 已改动，需重启生效）";
         return String.format("配置已重载：mediaKbpsTotal %d→%d，perViewer %d→%d，maxImageMB=%d%s",
@@ -230,7 +263,13 @@ public class ImageRelay implements ModInitializer {
             java.util.Map.entry("skinUploadCooldownSeconds", "皮肤上传冷却(秒)"),
             java.util.Map.entry("skinTokenMinutes", "皮肤切换有效期(分钟)"),
             java.util.Map.entry("skinTtlDays", "皮肤保留天数"),
-            java.util.Map.entry("skinMaxTotalMB", "皮肤总容量上限(MB)"));
+            java.util.Map.entry("skinMaxTotalMB", "皮肤总容量上限(MB)"),
+            java.util.Map.entry("imageHost.timeoutMs", "图床单次超时(毫秒)"),
+            java.util.Map.entry("imageHost.maxAttempts", "图床重试次数"),
+            java.util.Map.entry("imageHost.retryBackoffMs", "图床重试退避(毫秒)"),
+            java.util.Map.entry("imageHost.publishTimeoutSeconds", "图床发布等待(秒)"),
+            java.util.Map.entry("imageHost.queueCapacity", "图床发布队列容量"),
+            java.util.Map.entry("imageHost.hostIndexRetentionDays", "图床映射保留天数"));
 
     public static final java.util.Map<String, String> CLIENT_KEY_NAMES = java.util.Map.of(
             "maxTotalGB", "缓存上限(GB)",
@@ -250,7 +289,10 @@ public class ImageRelay implements ModInitializer {
             "serverToClientKbps", "perPlayerTotalKbps", "globalKbps",
             "chunkBytes", "maxSendsPerMinute", "concurrentUploadsPerPlayer",
             "skinMaxKB", "skinUploadCooldownSeconds", "skinTokenMinutes",
-            "skinTtlDays", "skinMaxTotalMB");
+            "skinTtlDays", "skinMaxTotalMB",
+            "imageHost.timeoutMs", "imageHost.maxAttempts", "imageHost.retryBackoffMs",
+            "imageHost.publishTimeoutSeconds", "imageHost.queueCapacity",
+            "imageHost.hostIndexRetentionDays");
 
     /** 修改一个服务端配置并立即生效（写盘 + 重新加载 + 下发调度器）。 */
     public static String setConfigValue(String key, int value) {
@@ -274,6 +316,12 @@ public class ImageRelay implements ModInitializer {
             case "skinTokenMinutes" -> { old = c.skinTokenMinutes; c.skinTokenMinutes = value; }
             case "skinTtlDays" -> { old = c.skinTtlDays; c.skinTtlDays = value; }
             case "skinMaxTotalMB" -> { old = c.skinMaxTotalMB; c.skinMaxTotalMB = value; }
+            case "imageHost.timeoutMs" -> { old = c.imageHostTimeoutMs; c.imageHostTimeoutMs = value; }
+            case "imageHost.maxAttempts" -> { old = c.imageHostMaxAttempts; c.imageHostMaxAttempts = value; }
+            case "imageHost.retryBackoffMs" -> { old = c.imageHostRetryBackoffMs; c.imageHostRetryBackoffMs = value; }
+            case "imageHost.publishTimeoutSeconds" -> { old = c.imageHostPublishTimeoutSeconds; c.imageHostPublishTimeoutSeconds = value; }
+            case "imageHost.queueCapacity" -> { old = c.imageHostQueueCapacity; c.imageHostQueueCapacity = value; }
+            case "imageHost.hostIndexRetentionDays" -> { old = c.imageHostHostIndexRetentionDays; c.imageHostHostIndexRetentionDays = value; }
             default -> {
                 return "未知配置项：" + key;
             }
@@ -309,6 +357,12 @@ public class ImageRelay implements ModInitializer {
             case "skinTokenMinutes" -> c.skinTokenMinutes;
             case "skinTtlDays" -> c.skinTtlDays;
             case "skinMaxTotalMB" -> c.skinMaxTotalMB;
+            case "imageHost.timeoutMs" -> c.imageHostTimeoutMs;
+            case "imageHost.maxAttempts" -> c.imageHostMaxAttempts;
+            case "imageHost.retryBackoffMs" -> c.imageHostRetryBackoffMs;
+            case "imageHost.publishTimeoutSeconds" -> c.imageHostPublishTimeoutSeconds;
+            case "imageHost.queueCapacity" -> c.imageHostQueueCapacity;
+            case "imageHost.hostIndexRetentionDays" -> c.imageHostHostIndexRetentionDays;
             default -> -1;
         };
     }

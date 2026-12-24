@@ -25,34 +25,64 @@ public final class TextMode {
             "\\[\\[CICode,[^\\]]*?url=(file:///image_relay/[0-9a-f]{64}\\.[a-z0-9]{1,5})[^\\]]*\\]\\]");
     private static final AtomicLong SEQ = new AtomicLong();
 
+    private record RelayHit(int start, int end, String id) {
+    }
+
     private TextMode() {
     }
 
     /** 把消息里的 relay CICode 替换成按钮；没有命中就原样返回。 */
     public static Component transform(Component original) {
         String text = original.getString();
-        if (text == null || !text.contains("image_relay/")) return original;
-        Matcher m = RELAY.matcher(text);
-        if (!m.find()) return original;
+        if (text == null) return original;
+
+        List<RelayHit> relays = new ArrayList<>();
+        if (text.contains("image_relay/")) {
+            Matcher m = RELAY.matcher(text);
+            while (m.find()) {
+                String id = MediaIds.idOf(m.group(1));
+                if (id != null) relays.add(new RelayHit(m.start(), m.end(), id));
+            }
+        }
+        List<HostChat.Ref> hosts = HostChat.parseRefs(text);
+        if (relays.isEmpty() && hosts.isEmpty()) return original;
+
+        record Event(int start, int end, boolean host, int index) {
+        }
+        List<Event> events = new ArrayList<>();
+        for (int i = 0; i < relays.size(); i++) events.add(new Event(relays.get(i).start, relays.get(i).end, false, i));
+        for (int i = 0; i < hosts.size(); i++) events.add(new Event(hosts.get(i).start, hosts.get(i).end, true, i));
+        events.sort(java.util.Comparator.comparingInt(Event::start));
 
         MutableComponent out = Component.literal("");
         int last = 0;
-        do {
-            if (m.start() > last) {
-                out.append(Component.literal(text.substring(last, m.start())));
-            }
-            String id = MediaIds.idOf(m.group(1));
-            if (OwnImages.contains(id)) {
-                out.append(Component.literal("[图片 " + id.substring(0, 8) + "（你发送的）]")
-                        .withStyle(ChatFormatting.AQUA));
+        for (Event ev : events) {
+            if (ev.start < last) continue;
+            if (ev.start > last) out.append(Component.literal(text.substring(last, ev.start)));
+            if (ev.host) {
+                HostChat.Ref r = hosts.get(ev.index);
+                String token = HostChat.nextToken();
+                boolean own = HostManager.isOwnShortCode(r.shortCode);
+                if (!own) {
+                    String timeoutId = "host:" + r.shortCode;
+                    Handled.track(token, timeoutId);
+                    Handled.rememberId(token, timeoutId);
+                }
+                out.append(HostChat.textLine(r.shortCode, token, own));
             } else {
-                String token = Long.toHexString(SEQ.incrementAndGet()) + Integer.toHexString((int) (Math.random() * 0xFFFF));
-                Handled.track(token, id);
-                Handled.rememberId(token, id);
-                out.append(buttons(id, token));
+                String id = relays.get(ev.index).id;
+                if (OwnImages.contains(id)) {
+                    out.append(Component.literal("[图片 " + id.substring(0, 8) + "（你发送的）]")
+                            .withStyle(ChatFormatting.AQUA));
+                } else {
+                    String token = Long.toHexString(SEQ.incrementAndGet()) + Integer.toHexString((int) (Math.random() * 0xFFFF));
+                    Handled.track(token, id);
+                    Handled.rememberId(token, id);
+                    out.append(buttons(id, token));
+                }
             }
-            last = m.end();
-        } while (m.find());
+            last = ev.end;
+        }
         if (last < text.length()) {
             out.append(Component.literal(text.substring(last)));
         }
@@ -82,10 +112,16 @@ public final class TextMode {
         return ids;
     }
 
-    /** ChatImage 模式下单独一行绿色 [下载图片]。 */
-    public static Component downloadButton(String id, String token) {
-        return com.imagerelay.Ui.runCommandButton("[下载图片]", ChatFormatting.GREEN,
-                "/it dl " + id + " " + token, "下载原图并保存到本地");
+    /** ChatImage 模式下 relay 消息单独一行绿色 [下载原图]。 */
+public static Component downloadButton(String id, String token) {
+    return com.imagerelay.Ui.runCommandButton("[下载原图]", ChatFormatting.GREEN,
+            "/it dl " + id + " " + token, "原图较大，下载会缓慢");
+}
+
+/** ChatImage 模式下图床消息单独一行绿色 [下载原图]。 */
+public static Component downloadHostButton(String shortCode, String token) {
+    return com.imagerelay.Ui.runCommandButton("[下载原图]", ChatFormatting.GREEN,
+            "/it hfull " + shortCode + " " + token, "原图较大，下载会缓慢");
     }
 
     /** 失败提示 + 可点的 [重试]，command 决定重试执行哪条命令。 */
@@ -140,6 +176,19 @@ public final class TextMode {
         player.displayClientMessage(line, false);
     }
 
+    /** 原图不可用时显示服务端预览图的结果行。 */
+    public static void reportPreviewRendered(Path file, String codeUrl) {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null) return;
+        MutableComponent line = ChatPrefix.of()
+                .append(Component.literal("原图不可用，已改用服务器预览：").withStyle(ChatFormatting.GRAY));
+        line.append(Component.literal("[[CICode,url=" + codeUrl + "]]"));
+        line.append(Component.literal(" "));
+        line.append(com.imagerelay.Ui.copyToClipboardButton("[复制路径]", ChatFormatting.YELLOW,
+                file.toString(), file.toString()));
+        player.displayClientMessage(line, false);
+    }
+
     /** 中间省略的长路径，避免 ChatImage 把带扩展名的完整路径又识别成图片。 */
     private static String shortPath(String path) {
         if (path == null || path.length() <= 42) return path;
@@ -187,7 +236,7 @@ public final class TextMode {
         var player = net.minecraft.client.Minecraft.getInstance().player;
         if (player == null) return;
         player.displayClientMessage(ChatPrefix.of()
-                .append(Component.literal("已超时").withStyle(ChatFormatting.GRAY)), false);
+                .append(Component.literal("操作超时").withStyle(ChatFormatting.GRAY)), false);
     }
 
     public static void reportDuplicate() {
@@ -205,6 +254,31 @@ public final class TextMode {
                         .withStyle(ChatFormatting.RED)), false);
     }
 
+    /** 图床缩略图加载失败：[图传] 图片加载失败：短码 [重试] */
+    public static void reportHostLoadFailed(String shortCode, String token) {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null) return;
+        MutableComponent line = ChatPrefix.of()
+                .append(Component.literal("图片加载失败：" + shortCode + " ").withStyle(ChatFormatting.RED));
+        line.append(com.imagerelay.Ui.runCommandButton("[重试]", ChatFormatting.GREEN,
+                "/it hretry " + shortCode + " " + token, "重新加载图片"));
+        player.displayClientMessage(line, false);
+    }
+
+    public static void reportHostReloading() {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null) return;
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("正在重新加载图片...").withStyle(ChatFormatting.YELLOW)), false);
+    }
+
+    public static void reportHostLost(String shortCode) {
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player == null) return;
+        player.displayClientMessage(ChatPrefix.of()
+                .append(Component.literal("图片已丢失：" + shortCode).withStyle(ChatFormatting.RED)), false);
+    }
+
     /** 拖拽进来的多张图：逐个上传后直接发送（无 ChatImage 时使用）。 */
     public static void sendPaths(List<Path> paths) {
         List<Path> images = new ArrayList<>();
@@ -219,18 +293,25 @@ public final class TextMode {
 
     private static void uploadNext(List<Path> images, int index) {
         if (index >= images.size()) return;
-        MediaTransfer.upload(images.get(index), result -> {
-            if (!MediaIds.isSafeId(result)) {
+        var before = net.minecraft.client.Minecraft.getInstance().player;
+        if (before != null) {
+            before.displayClientMessage(ChatPrefix.of()
+                    .append(Component.literal("上传中… " + images.get(index).getFileName())
+                            .withStyle(ChatFormatting.YELLOW)), false);
+        }
+        MediaTransfer.upload(images.get(index), outcome -> {
+            if (outcome == null || !outcome.ok) {
                 var player = net.minecraft.client.Minecraft.getInstance().player;
                 if (player != null) {
                     player.displayClientMessage(ChatPrefix.of()
-                            .append(Component.literal("上传失败：" + result).withStyle(ChatFormatting.RED)), false);
+                            .append(Component.literal("上传失败：" + (outcome == null ? "error" : outcome.error))
+                                    .withStyle(ChatFormatting.RED)), false);
                 }
                 return;
             }
             var player = net.minecraft.client.Minecraft.getInstance().player;
             if (player != null) {
-                player.connection.sendChat("[[CICode,url=" + MediaIds.urlFor(result) + ",name=图片]]");
+                player.connection.sendChat(outcome.chatText());
             }
             uploadNext(images, index + 1);
         });

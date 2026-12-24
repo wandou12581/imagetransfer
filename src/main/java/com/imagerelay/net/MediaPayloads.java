@@ -240,6 +240,166 @@ public final class MediaPayloads {
         }
     }
 
+    /** S2C：图床能力通告（只有注册了该载荷的新客户端才会收到）。 */
+    public record HostHello(int protocolVersion, boolean active) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<HostHello> TYPE = mediaType("host_hello");
+        public static final StreamCodec<RegistryFriendlyByteBuf, HostHello> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeInt(p.protocolVersion());
+                    buf.writeBoolean(p.active());
+                },
+                buf -> new HostHello(buf.readInt(), buf.readBoolean()));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：本次上传的图床结果；mode: 0=RELAY（走现有中继），1=HOST（消息带外链）。 */
+    public record HostInfo(UUID uploadId, String mediaId, int mode, String shortCode,
+                           String previewUrl, String error) implements CustomPacketPayload {
+        public static final int MODE_RELAY = 0;
+        public static final int MODE_HOST = 1;
+        public static final CustomPacketPayload.Type<HostInfo> TYPE = mediaType("host_info");
+        public static final StreamCodec<RegistryFriendlyByteBuf, HostInfo> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUUID(p.uploadId());
+                    buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128);
+                    buf.writeInt(p.mode());
+                    buf.writeUtf(p.shortCode() == null ? "" : p.shortCode(), 32);
+                    buf.writeUtf(p.previewUrl() == null ? "" : p.previewUrl(), 1024);
+                    buf.writeUtf(p.error() == null ? "" : p.error(), 256);
+                },
+                buf -> new HostInfo(buf.readUUID(), buf.readUtf(128), buf.readInt(),
+                        buf.readUtf(32), buf.readUtf(1024), buf.readUtf(256)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：客户端没有生成预览（原图将直接当缩略图外链）。 */
+    public record HostNoPreview(UUID uploadId, String mediaId) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<HostNoPreview> TYPE = mediaType("host_no_preview");
+        public static final StreamCodec<RegistryFriendlyByteBuf, HostNoPreview> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUUID(p.uploadId());
+                    buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128);
+                },
+                buf -> new HostNoPreview(buf.readUUID(), buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：按短码查询图床外链。 */
+    public record HostLookup(String shortCode) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<HostLookup> TYPE = mediaType("host_lookup");
+        public static final StreamCodec<RegistryFriendlyByteBuf, HostLookup> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeUtf(p.shortCode() == null ? "" : p.shortCode(), 32),
+                buf -> new HostLookup(buf.readUtf(32)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：短码 → 媒体 id / 预览外链 / 原图外链。 */
+    public record HostLookupResp(String shortCode, String mediaId, String previewUrl,
+                                 String originalUrl, String error) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<HostLookupResp> TYPE = mediaType("host_lookup_resp");
+        public static final StreamCodec<RegistryFriendlyByteBuf, HostLookupResp> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.shortCode() == null ? "" : p.shortCode(), 32);
+                    buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128);
+                    buf.writeUtf(p.previewUrl() == null ? "" : p.previewUrl(), 1024);
+                    buf.writeUtf(p.originalUrl() == null ? "" : p.originalUrl(), 1024);
+                    buf.writeUtf(p.error() == null ? "" : p.error(), 256);
+                },
+                buf -> new HostLookupResp(buf.readUtf(32), buf.readUtf(128), buf.readUtf(1024),
+                        buf.readUtf(1024), buf.readUtf(256)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：上传前告知本次上传的附加选项（relay-only / 私发时跳过全服提示）。 */
+    public record UploadOptions(UUID uploadId, boolean relayOnly, boolean privateSend)
+            implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<UploadOptions> TYPE = mediaType("upload_options");
+        public static final StreamCodec<RegistryFriendlyByteBuf, UploadOptions> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUUID(p.uploadId());
+                    buf.writeBoolean(p.relayOnly());
+                    buf.writeBoolean(p.privateSend());
+                },
+                buf -> new UploadOptions(buf.readUUID(), buf.readBoolean(), buf.readBoolean()));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：把一张已上传的图片单独发给目标玩家（只通知目标，不广播）。 */
+    public record PrivateImageSend(String targetName, String mediaId, String shortCode, String messageText)
+            implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<PrivateImageSend> TYPE = mediaType("private_image_send");
+        public static final StreamCodec<RegistryFriendlyByteBuf, PrivateImageSend> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.targetName() == null ? "" : p.targetName(), 64);
+                    buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128);
+                    buf.writeUtf(p.shortCode() == null ? "" : p.shortCode(), 32);
+                    buf.writeUtf(p.messageText() == null ? "" : p.messageText(), 1024);
+                },
+                buf -> new PrivateImageSend(buf.readUtf(64), buf.readUtf(128), buf.readUtf(32), buf.readUtf(1024)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：只发给目标玩家的私聊图片通知。 */
+    public record PrivateImageNotice(String senderName, String messageText) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<PrivateImageNotice> TYPE = mediaType("private_image_notice");
+        public static final StreamCodec<RegistryFriendlyByteBuf, PrivateImageNotice> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeUtf(p.senderName() == null ? "" : p.senderName(), 64);
+                    buf.writeUtf(p.messageText() == null ? "" : p.messageText(), 1024);
+                },
+                buf -> new PrivateImageNotice(buf.readUtf(64), buf.readUtf(1024)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：私发请求结果，只发给发送者。 */
+    public record PrivateImageResult(boolean ok, String targetName, String error) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<PrivateImageResult> TYPE = mediaType("private_image_result");
+        public static final StreamCodec<RegistryFriendlyByteBuf, PrivateImageResult> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeBoolean(p.ok());
+                    buf.writeUtf(p.targetName() == null ? "" : p.targetName(), 64);
+                    buf.writeUtf(p.error() == null ? "" : p.error(), 256);
+                },
+                buf -> new PrivateImageResult(buf.readBoolean(), buf.readUtf(64), buf.readUtf(256)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void registerCodecs() {
         PayloadTypeRegistry.playC2S().register(UploadStart.TYPE, UploadStart.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadChunk.TYPE, UploadChunk.CODEC);
@@ -255,5 +415,14 @@ public final class MediaPayloads {
         PayloadTypeRegistry.playS2C().register(ClientConfigSet.TYPE, ClientConfigSet.CODEC);
         PayloadTypeRegistry.playS2C().register(ClientConfigList.TYPE, ClientConfigList.CODEC);
         PayloadTypeRegistry.playS2C().register(ClientUpload.TYPE, ClientUpload.CODEC);
+        PayloadTypeRegistry.playC2S().register(HostNoPreview.TYPE, HostNoPreview.CODEC);
+        PayloadTypeRegistry.playC2S().register(HostLookup.TYPE, HostLookup.CODEC);
+        PayloadTypeRegistry.playC2S().register(UploadOptions.TYPE, UploadOptions.CODEC);
+        PayloadTypeRegistry.playC2S().register(PrivateImageSend.TYPE, PrivateImageSend.CODEC);
+        PayloadTypeRegistry.playS2C().register(HostHello.TYPE, HostHello.CODEC);
+        PayloadTypeRegistry.playS2C().register(HostInfo.TYPE, HostInfo.CODEC);
+        PayloadTypeRegistry.playS2C().register(HostLookupResp.TYPE, HostLookupResp.CODEC);
+        PayloadTypeRegistry.playS2C().register(PrivateImageNotice.TYPE, PrivateImageNotice.CODEC);
+        PayloadTypeRegistry.playS2C().register(PrivateImageResult.TYPE, PrivateImageResult.CODEC);
     }
 }

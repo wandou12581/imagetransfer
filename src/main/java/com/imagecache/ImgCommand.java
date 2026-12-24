@@ -19,11 +19,11 @@ public final class ImgCommand {
     }
 
     /** 带结果回调：result 为安全 id 表示成功，否则是错误文本。 */
-    public static void uploadPath(String raw, Consumer<String> onResult) {
+    public static void uploadPath(String raw, Consumer<UploadOutcome> onResult) {
         uploadPath(raw, onResult, false);
     }
 
-    private static void uploadPath(String raw, Consumer<String> onResult, boolean skipSkin) {
+    private static void uploadPath(String raw, Consumer<UploadOutcome> onResult, boolean skipSkin) {
         if (raw == null) return;
         raw = raw.trim();
         if (raw.length() > 1 && raw.startsWith("\"") && raw.endsWith("\"")) {
@@ -36,24 +36,25 @@ public final class ImgCommand {
         if (!skipSkin && SkinPrompt.maybe(file, () -> uploadPath(resumeRaw, onResult, true))) return;
         player.displayClientMessage(ChatPrefix.of()
                 .append(Component.literal("上传中… " + file.getFileName()).withStyle(ChatFormatting.YELLOW)), false);
-        MediaTransfer.upload(file, result -> {
-            finish(result);
-            if (onResult != null) onResult.accept(result);
+        MediaTransfer.upload(file, outcome -> {
+            finish(outcome);
+            if (onResult != null) onResult.accept(outcome);
         });
     }
 
     /** 上传结果回调（主线程）。 */
-    public static void finish(String result) {
+    public static void finish(UploadOutcome outcome) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
-        if (!MediaIds.isSafeId(result)) {
+        if (outcome == null || !outcome.ok) {
             player.displayClientMessage(ChatPrefix.of()
-                    .append(Component.literal("上传失败: " + result).withStyle(ChatFormatting.RED)), false);
+                    .append(Component.literal("上传失败: " + (outcome == null ? "error" : outcome.error))
+                            .withStyle(ChatFormatting.RED)), false);
             return;
         }
-        String text = "[[CICode,url=" + MediaIds.urlFor(result) + ",name=图片]]";
-        player.connection.sendChat(text);
+        player.connection.sendChat(outcome.chatText());
         player.displayClientMessage(ChatPrefix.of()
-                .append(Component.literal("已发送 " + result.substring(0, 8) + "…").withStyle(ChatFormatting.GREEN)), false);
+                .append(Component.literal("已发送 " + outcome.mediaId.substring(0, 8) + "…")
+                        .withStyle(ChatFormatting.GREEN)), false);
     }
 }
