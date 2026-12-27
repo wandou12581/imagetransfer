@@ -60,6 +60,7 @@ public class ImageCacheMod implements ClientModInitializer {
 
         Path gameDir = FabricLoader.getInstance().getGameDir();
         com.imagerelay.Paths.migrateLayout(gameDir);
+        ClientCrypto.init();
         Path root = gameDir.resolve(CONFIG.cachePath);
         CACHE = new DiskCache(root, LOGGER::warn);
         CACHE.load();
@@ -85,6 +86,7 @@ public class ImageCacheMod implements ClientModInitializer {
                 HostChat.cleanup();
                 Selftest.tick();
                 SkinPrompt.tick();
+                ClientCrypto.tick();
                 autoReloadCheck();
             }
             if (ticks % 600 == 0 && CONFIG.enabled) {
@@ -141,6 +143,21 @@ public class ImageCacheMod implements ClientModInitializer {
                 (payload, context) -> PrivateCommands.onNotice(payload));
         ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.PrivateImageResult.TYPE,
                 (payload, context) -> PrivateCommands.onResult(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.CryptoHello.TYPE,
+                (payload, context) -> ClientCrypto.onHello(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.CryptoResult.TYPE,
+                (payload, context) -> ClientCrypto.onResult(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.KeyRequired.TYPE,
+                (payload, context) -> {
+                    boolean ask = MediaTransfer.onKeyRequired(payload);
+                    ClientCrypto.onKeyRequired(payload.mediaId(), ask);
+                });
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.QueueLimits.TYPE,
+                (payload, context) -> ClientCrypto.onQueueLimits(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.CryptoReset.TYPE,
+                (payload, context) -> ClientCrypto.onReset(payload));
+        ClientPlayNetworking.registerGlobalReceiver(com.imagerelay.net.MediaPayloads.ClientResetConfig.TYPE,
+                (payload, context) -> resetClientDefaults());
 
         net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, registryAccess) -> {
@@ -148,9 +165,15 @@ public class ImageCacheMod implements ClientModInitializer {
                 });
 
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.JOIN.register(
-                (handler, sender, client) -> Handled.clear());
+                (handler, sender, client) -> {
+                    Handled.clear();
+                    ClientCrypto.beginSession();
+                });
         net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents.DISCONNECT.register(
-                (handler, client) -> HostManager.reset());
+                (handler, client) -> {
+                    HostManager.reset();
+                    ClientCrypto.onDisconnect();
+                });
 
         if (!HAS_CHATIMAGE) {
             LOGGER.info("[ImageTransfer] 客户端未装 ChatImage：进入文本模式（[接收]/[拒收] 按钮 + 自带拖拽上传）。");
@@ -188,6 +211,20 @@ public class ImageCacheMod implements ClientModInitializer {
         rememberConfigMtime();
         return String.format("配置已重载：预览=%s 超时=%ds 缓存上限=%dGB 单图=%dMB",
                 fresh.previewEnabled, fresh.textModeTimeoutSeconds, fresh.maxTotalGB, fresh.maxFileMB);
+    }
+
+    /** /img client RDS：客户端配置恢复默认，并清除记住的图传密钥/当前解锁状态。 */
+    public static void resetClientDefaults() {
+        new CacheConfig().write(configPath);
+        CONFIG = CacheConfig.load(configPath);
+        rememberConfigMtime();
+        ClientCrypto.onClientRds();
+        var player = net.minecraft.client.Minecraft.getInstance().player;
+        if (player != null) {
+            player.displayClientMessage(ChatPrefix.of().append(net.minecraft.network.chat.Component
+                    .literal("客户端配置已恢复默认，已清除记住的图传密钥")
+                    .withStyle(net.minecraft.ChatFormatting.GREEN)), false);
+        }
     }
 
     private static void rememberConfigMtime() {

@@ -32,6 +32,17 @@ public final class UiBackend {
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover))));
     }
 
+    public static MutableComponent suggestCommandButton(String label, ChatFormatting color,
+                                                        String command, String hover) {
+        Style style = Style.EMPTY
+                .withColor(color)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, command));
+        if (hover != null && !hover.isEmpty()) {
+            style = style.withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(hover)));
+        }
+        return Component.literal(label).withStyle(style);
+    }
+
     public static Component withOpenFile(Component component, String path) {
         return component.copy().withStyle(component.getStyle()
                 .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_FILE, path)));

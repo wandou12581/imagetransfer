@@ -81,8 +81,10 @@ public final class MediaTransfer {
         final List<Consumer<String>> fails = new ArrayList<>();
         boolean hostTried;
         boolean waitingHost;
+        boolean waitingCrypto;
         boolean forceServer;
         boolean noOriginalFallback;
+        boolean keyPrompted;
 
         Req(String id, String url, boolean preview, boolean saveOnly) {
             this.id = id;
@@ -109,6 +111,21 @@ public final class MediaTransfer {
     /** relayOnly=true 时服务端不发布图床；privateSend=true 时存储跳过全服无模组提示。 */
     public static void upload(Path file, boolean withPreview, boolean relayOnly, boolean privateSend,
                               Consumer<UploadOutcome> callback) {
+        if (ClientCrypto.isLocked()) {
+            ClientCrypto.queueUpload(() -> startUpload(file, withPreview, relayOnly, privateSend, callback));
+            ClientCrypto.requestKey(true, true);
+            return;
+        }
+        // 续传调度窗口内也进同一队列，避免手动上传插队撞上服务端的 1.5 秒冷却。
+        if (ClientCrypto.isUploadDrainWindow()) {
+            ClientCrypto.queueUpload(() -> startUpload(file, withPreview, relayOnly, privateSend, callback));
+            return;
+        }
+        startUpload(file, withPreview, relayOnly, privateSend, callback);
+    }
+
+    private static void startUpload(Path file, boolean withPreview, boolean relayOnly, boolean privateSend,
+                                    Consumer<UploadOutcome> callback) {
         ImageCacheMod.io().submit(() -> {
             long max = (long) ImageCacheMod.CONFIG.maxFileMB * 1024 * 1024;
             try {
@@ -180,17 +197,23 @@ public final class MediaTransfer {
             ClientPlayNetworking.send(new MediaPayloads.UploadStart(uploadId, name, bytes.length, preview, parentId));
             for (int offset = 0; offset < bytes.length; offset += MediaIds.CHUNK_BYTES) {
                 int len = Math.min(MediaIds.CHUNK_BYTES, bytes.length - offset);
-                ClientPlayNetworking.send(new MediaPayloads.UploadChunk(
-                        uploadId, offset, Arrays.copyOfRange(bytes, offset, offset + len)));
+                byte[] chunk = Arrays.copyOfRange(bytes, offset, offset + len);
+                if (ClientCrypto.isEnabled()) {
+                    chunk = ClientCrypto.encrypt("U|" + uploadId + "|" + offset, chunk);
+                    if (chunk == null) throw new IllegalStateException("crypto_locked");
+                }
+                ClientPlayNetworking.send(new MediaPayloads.UploadChunk(uploadId, offset, chunk));
             }
             ClientPlayNetworking.send(new MediaPayloads.UploadFinish(uploadId));
         } catch (Throwable t) {
             ImageCacheMod.LOGGER.warn("[ImageCache] 上传发送失败: {}", t.toString());
             UPLOAD_CREATED.remove(uploadId);
+            String why = t instanceof IllegalStateException && "crypto_locked".equals(t.getMessage())
+                    ? "图传密钥已失效，请重新输入密钥" : "send_failed";
             UploadCtx ctx = ORIGINALS.remove(uploadId);
-            if (ctx != null) ctx.callback.accept(UploadOutcome.fail("send_failed"));
+            if (ctx != null) ctx.callback.accept(UploadOutcome.fail(why));
             Consumer<String> cb = UPLOAD_CALLBACKS.remove(uploadId);
-            if (cb != null) cb.accept("send_failed");
+            if (cb != null) cb.accept(why);
         }
     }
 
@@ -201,6 +224,7 @@ public final class MediaTransfer {
             String id = result.mediaId();
             if (id == null || id.isEmpty()) {
                 String err = result.error() == null ? "" : result.error();
+                if (err.contains("图传密钥已失效")) ClientCrypto.onKeyRequired("");
                 ctx.callback.accept(UploadOutcome.fail(err.isEmpty() ? "error" : "error:" + err));
                 return;
             }
@@ -299,7 +323,25 @@ public final class MediaTransfer {
         if (ok != null) req.oks.add(ok);
         if (fail != null) req.fails.add(fail);
         QUEUE.addLast(req);
+        trimDownloadQueue(ClientCrypto.queueMaxDownload());
+        // 未解锁时每张新图片各提示一次；有图床外链、能直接走的先不提示，回落服务端时再提示。
+        if (ClientCrypto.isLocked() && !req.keyPrompted && needsServerKey(req)) {
+            req.keyPrompted = true;
+            ClientCrypto.requestKey(false, true);
+        }
         pump();
+    }
+
+    /** 静默丢掉排队中最旧的请求，保持队列长度不超过服务端下发的上限（不含正在传输的 current）。 */
+    public static void trimDownloadQueue(int limit) {
+        int max = Math.max(1, limit);
+        while (QUEUE.size() > max) QUEUE.pollFirst();
+    }
+
+    private static boolean needsServerKey(Req req) {
+        if (req.forceServer) return true;
+        String hostUrl = HostManager.hostUrl(req.id, req.preview);
+        return hostUrl == null || hostUrl.isEmpty();
     }
 
     private static Req find(String id, boolean preview, boolean saveOnly, boolean forceServer,
@@ -346,6 +388,17 @@ public final class MediaTransfer {
     }
 
     private static void sendServerRequest(Req req) {
+        if (ClientCrypto.isLocked()) {
+            req.waitingCrypto = true;
+            req.waitingHost = false;
+            FETCHES.put(req.id, new FetchState(req.url));
+            currentSince = System.currentTimeMillis();
+            if (!req.keyPrompted) {
+                req.keyPrompted = true;
+                ClientCrypto.requestKey(false, true);
+            }
+            return;
+        }
         try {
             if (req.preview) {
                 ClientPlayNetworking.send(new MediaPayloads.PreviewRequest(req.id));
@@ -389,6 +442,7 @@ public final class MediaTransfer {
             // 可恢复的 host 超时：如果 host 下载卡住，tick 里直接交给现有 30s 逻辑处理
             return;
         }
+        if (current.waitingCrypto) return;
         if (now - currentSince < FETCH_TIMEOUT_MS) return;
         ImageCacheMod.LOGGER.warn("[ImageCache] 下载超时: {}", current.id);
         failCurrent("timeout");
@@ -422,10 +476,18 @@ public final class MediaTransfer {
 
     public static void onData(MediaPayloads.Data data) {
         Req req = current;
-        if (req == null || req.waitingHost) return;
+        if (req == null || req.waitingHost || req.waitingCrypto) return;
         FetchState state = FETCHES.get(data.mediaId());
         if (state == null) return;
-        if (!state.accept(data)) {
+        byte[] chunk = data.data();
+        if (ClientCrypto.isEnabled()) {
+            chunk = ClientCrypto.decrypt("D|" + data.mediaId() + "|" + data.offset() + "|" + data.totalBytes(), chunk);
+            if (chunk == null) {
+                failCurrent("crypto_failed");
+                return;
+            }
+        }
+        if (!state.accept(data.offset(), data.totalBytes(), chunk)) {
             failCurrent("invalid");
             return;
         }
@@ -502,6 +564,48 @@ public final class MediaTransfer {
         failCurrent("missing");
     }
 
+    /** S2C KeyRequired：当前服务端下载暂停，等解锁后从头发起；不当作 missing/timeout。 */
+    public static boolean onKeyRequired(MediaPayloads.KeyRequired msg) {
+        if (current == null || current.waitingHost) return true;
+        if (msg == null || msg.mediaId() == null || msg.mediaId().isEmpty()
+                || current.id.equals(msg.mediaId())) {
+            boolean ask = !current.keyPrompted;
+            current.keyPrompted = true;
+            current.waitingCrypto = true;
+            FETCHES.put(current.id, new FetchState(current.url));
+            currentSince = System.currentTimeMillis();
+            return ask;
+        }
+        return true;
+    }
+
+    /** CryptoReset：正在走服务端的下载丢弃半包、整包等待新密钥后重排；纯图床 HTTP 下载不受影响。 */
+    public static void onCryptoReset() {
+        if (current == null || current.waitingHost) return;
+        current.waitingCrypto = true;
+        current.waitingHost = false;
+        FETCHES.put(current.id, new FetchState(current.url));
+        currentSince = System.currentTimeMillis();
+    }
+
+    /** 解锁 / 加密关闭后继续排队请求。 */
+    public static void resumeAfterUnlock() {
+        if (current != null) {
+            if (current.waitingCrypto) {
+                current.waitingCrypto = false;
+                currentSince = System.currentTimeMillis();
+                FETCHES.put(current.id, new FetchState(current.url));
+                startHostOrServer(current);
+            }
+            return;
+        }
+        pump();
+    }
+
+    public static boolean hasPendingWork() {
+        return current != null || !QUEUE.isEmpty();
+    }
+
     private static final class FetchState {
         private final String url;
         private byte[] buffer;
@@ -515,14 +619,12 @@ public final class MediaTransfer {
             return url;
         }
 
-        boolean accept(MediaPayloads.Data data) {
+        boolean accept(int offset, int totalBytes, byte[] chunk) {
             if (buffer == null) {
-                int total = data.totalBytes();
+                int total = totalBytes;
                 if (total <= 0 || total > 64 * 1024 * 1024) return false;
                 buffer = new byte[total];
             }
-            int offset = data.offset();
-            byte[] chunk = data.data();
             if (offset < 0 || chunk == null || offset + chunk.length > buffer.length) return false;
             System.arraycopy(chunk, 0, buffer, offset, chunk.length);
             got += chunk.length;

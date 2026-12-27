@@ -102,6 +102,19 @@ public final class MediaStore {
 
     public void onStart(ServerPlayer player, MediaPayloads.UploadStart msg) {
         if (msg.uploadId() == null) return;
+        if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.isLocked(player)) {
+            relayOnlyUploads.remove(msg.uploadId());
+            privateUploads.remove(msg.uploadId());
+            String reason = ImageCryptoService.CRYPTO_ERROR;
+            try {
+                if (!ServerPlayNetworking.canSend(player, MediaPayloads.KeyRequired.TYPE)) {
+                    reason = "图传已加密，请联系管理员更新相关插件";
+                }
+            } catch (Throwable ignored) {
+            }
+            result(player, msg.uploadId(), "", reason);
+            return;
+        }
         boolean relayOnly = Boolean.TRUE.equals(relayOnlyUploads.remove(msg.uploadId()));
         boolean privateSend = Boolean.TRUE.equals(privateUploads.remove(msg.uploadId()));
         long now = System.currentTimeMillis();
@@ -141,7 +154,16 @@ public final class MediaStore {
     public void onChunk(ServerPlayer player, MediaPayloads.UploadChunk msg) {
         Pending pending = pending(player.getUUID(), msg.uploadId());
         if (pending == null) return;
-        if (!pending.buffer.write(msg.offset(), msg.data())) {
+        byte[] data = msg.data();
+        if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.enabled()) {
+            data = ImageRelay.CRYPTO.decryptFrom(player, "U|" + msg.uploadId() + "|" + msg.offset(), data);
+            if (data == null) {
+                remove(player.getUUID(), msg.uploadId());
+                result(player, msg.uploadId(), "", ImageCryptoService.CRYPTO_ERROR);
+                return;
+            }
+        }
+        if (!pending.buffer.write(msg.offset(), data)) {
             remove(player.getUUID(), msg.uploadId());
             result(player, msg.uploadId(), "", "invalid");
         }
@@ -235,6 +257,10 @@ public final class MediaStore {
             missing(player, mediaId);
             return;
         }
+        if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.isLocked(player)) {
+            if (!ImageRelay.CRYPTO.sendKeyRequired(player, mediaId)) missing(player, mediaId);
+            return;
+        }
         if (ImageRelay.PRIVATE != null && !ImageRelay.PRIVATE.canView(player.getUUID(), mediaId)) {
             missing(player, mediaId);
             return;
@@ -277,6 +303,10 @@ public final class MediaStore {
         String mediaId = msg.mediaId();
         if (!MediaIds.isSafeId(mediaId)) {
             missing(player, mediaId);
+            return;
+        }
+        if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.isLocked(player)) {
+            if (!ImageRelay.CRYPTO.sendKeyRequired(player, mediaId)) missing(player, mediaId);
             return;
         }
         if (ImageRelay.PRIVATE != null && !ImageRelay.PRIVATE.canView(player.getUUID(), mediaId)) {
@@ -325,6 +355,23 @@ public final class MediaStore {
         if (sender != null) sender.forget(uuid);
     }
 
+    /** 密钥重置/关闭时取消全部未完成上传并通知现有客户端（旧客户端收到普通 UploadResult 错误）。 */
+    public void cancelUploads(String error) {
+        MinecraftServer srv = server;
+        for (Map.Entry<UUID, Map<UUID, Pending>> e : uploads.entrySet()) {
+            UUID playerId = e.getKey();
+            ServerPlayer player = srv == null ? null : srv.getPlayerList().getPlayer(playerId);
+            for (UUID uploadId : e.getValue().keySet()) {
+                if (player != null) {
+                    result(player, uploadId, "", error == null ? "cancelled" : error);
+                }
+            }
+        }
+        uploads.clear();
+        relayOnlyUploads.clear();
+        privateUploads.clear();
+    }
+
     /** 图片入库后，给所有“客户端没装本模组”的在线玩家发一条提示（每张图都发，不节流）。 */
     private void hintPlayersWithoutMod() {
         MinecraftServer srv = server;
@@ -370,7 +417,6 @@ public final class MediaStore {
                 Files.deleteIfExists(p);
             }
             prunePreviews(now);
-            if (ImageRelay.PRIVATE != null) ImageRelay.PRIVATE.prune(now - RETENTION_MS);
         } catch (IOException ignored) {
         }
     }

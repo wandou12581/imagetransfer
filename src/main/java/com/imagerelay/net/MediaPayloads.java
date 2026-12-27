@@ -7,6 +7,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.UUID;
+import com.imagerelay.crypto.CryptoUtil;
 
 /**
  * 服务端托管媒体的自定义载荷（结构参考 AtomChat，MIT，见 README 署名）。
@@ -57,7 +58,8 @@ public final class MediaPayloads {
                     buf.writeInt(p.offset());
                     buf.writeByteArray(p.data());
                 },
-                buf -> new UploadChunk(buf.readUUID(), buf.readInt(), buf.readByteArray(MediaIds.CHUNK_BYTES)));
+                buf -> new UploadChunk(buf.readUUID(), buf.readInt(),
+                        buf.readByteArray(MediaIds.CHUNK_BYTES + CryptoUtil.OVERHEAD)));
 
         @Override
         public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -128,7 +130,7 @@ public final class MediaPayloads {
                     buf.writeByteArray(p.data());
                 },
                 buf -> new Data(buf.readUtf(128), buf.readInt(), buf.readInt(),
-                        buf.readByteArray(MediaIds.CHUNK_BYTES)));
+                        buf.readByteArray(MediaIds.CHUNK_BYTES + CryptoUtil.OVERHEAD)));
 
         @Override
         public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -232,7 +234,7 @@ public final class MediaPayloads {
                     buf.writeUtf(p.name() == null ? "skin.png" : p.name(), 128);
                     buf.writeByteArray(p.data() == null ? new byte[0] : p.data());
                 },
-                buf -> new SkinUpload(buf.readUtf(128), buf.readByteArray(1024 * 1024)));
+                buf -> new SkinUpload(buf.readUtf(128), buf.readByteArray(1024 * 1024 + CryptoUtil.OVERHEAD)));
 
         @Override
         public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -400,6 +402,111 @@ public final class MediaPayloads {
         }
     }
 
+    /** S2C：服务器图传加密状态与本次连接挑战（仅新客户端可收）。 */
+    public record CryptoHello(int protocolVersion, boolean enabled, String challenge) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<CryptoHello> TYPE = mediaType("crypto_hello");
+        public static final StreamCodec<RegistryFriendlyByteBuf, CryptoHello> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeInt(p.protocolVersion());
+                    buf.writeBoolean(p.enabled());
+                    buf.writeUtf(p.challenge() == null ? "" : p.challenge(), 128);
+                },
+                buf -> new CryptoHello(buf.readInt(), buf.readBoolean(), buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** C2S：对挑战的 HMAC 证明（不含密钥原文）。 */
+    public record CryptoProof(String proof) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<CryptoProof> TYPE = mediaType("crypto_proof");
+        public static final StreamCodec<RegistryFriendlyByteBuf, CryptoProof> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeUtf(p.proof() == null ? "" : p.proof(), 128),
+                buf -> new CryptoProof(buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：密钥验证结果；error: wrong_key / disabled / server_error / timeout / ""。 */
+    public record CryptoResult(boolean ok, String error) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<CryptoResult> TYPE = mediaType("crypto_result");
+        public static final StreamCodec<RegistryFriendlyByteBuf, CryptoResult> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeBoolean(p.ok());
+                    buf.writeUtf(p.error() == null ? "" : p.error(), 64);
+                },
+                buf -> new CryptoResult(buf.readBoolean(), buf.readUtf(64)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：请求的媒体需要先输入图传密钥才能继续。 */
+    public record KeyRequired(String mediaId) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<KeyRequired> TYPE = mediaType("key_required");
+        public static final StreamCodec<RegistryFriendlyByteBuf, KeyRequired> CODEC = StreamCodec.of(
+                (buf, p) -> buf.writeUtf(p.mediaId() == null ? "" : p.mediaId(), 128),
+                buf -> new KeyRequired(buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：服务端密钥重置/加密状态变化，客户端清除旧会话与旧记住密钥。 */
+    public record CryptoReset(boolean enabled, String challenge) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<CryptoReset> TYPE = mediaType("crypto_reset");
+        public static final StreamCodec<RegistryFriendlyByteBuf, CryptoReset> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeBoolean(p.enabled());
+                    buf.writeUtf(p.challenge() == null ? "" : p.challenge(), 128);
+                },
+                buf -> new CryptoReset(buf.readBoolean(), buf.readUtf(128)));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：/img client RDS —— 客户端恢复默认配置并清除记住的图传密钥。 */
+    public record ClientResetConfig() implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<ClientResetConfig> TYPE = mediaType("client_reset_config");
+        public static final StreamCodec<RegistryFriendlyByteBuf, ClientResetConfig> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                },
+                buf -> new ClientResetConfig());
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    /** S2C：服务端管理的客户端排队上限（每人排队的图片数；满时丢最旧一条）。 */
+    public record QueueLimits(int maxUpload, int maxDownload) implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<QueueLimits> TYPE = mediaType("queue_limits");
+        public static final StreamCodec<RegistryFriendlyByteBuf, QueueLimits> CODEC = StreamCodec.of(
+                (buf, p) -> {
+                    buf.writeVarInt(p.maxUpload());
+                    buf.writeVarInt(p.maxDownload());
+                },
+                buf -> new QueueLimits(buf.readVarInt(), buf.readVarInt()));
+
+        @Override
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public static void registerCodecs() {
         PayloadTypeRegistry.playC2S().register(UploadStart.TYPE, UploadStart.CODEC);
         PayloadTypeRegistry.playC2S().register(UploadChunk.TYPE, UploadChunk.CODEC);
@@ -424,5 +531,12 @@ public final class MediaPayloads {
         PayloadTypeRegistry.playS2C().register(HostLookupResp.TYPE, HostLookupResp.CODEC);
         PayloadTypeRegistry.playS2C().register(PrivateImageNotice.TYPE, PrivateImageNotice.CODEC);
         PayloadTypeRegistry.playS2C().register(PrivateImageResult.TYPE, PrivateImageResult.CODEC);
+        PayloadTypeRegistry.playS2C().register(CryptoHello.TYPE, CryptoHello.CODEC);
+        PayloadTypeRegistry.playC2S().register(CryptoProof.TYPE, CryptoProof.CODEC);
+        PayloadTypeRegistry.playS2C().register(CryptoResult.TYPE, CryptoResult.CODEC);
+        PayloadTypeRegistry.playS2C().register(KeyRequired.TYPE, KeyRequired.CODEC);
+        PayloadTypeRegistry.playS2C().register(CryptoReset.TYPE, CryptoReset.CODEC);
+        PayloadTypeRegistry.playS2C().register(ClientResetConfig.TYPE, ClientResetConfig.CODEC);
+        PayloadTypeRegistry.playS2C().register(QueueLimits.TYPE, QueueLimits.CODEC);
     }
 }

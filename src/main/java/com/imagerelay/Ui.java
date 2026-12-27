@@ -25,6 +25,12 @@ public final class Ui {
         return UiBackend.copyToClipboardButton(label, color, text, hover);
     }
 
+    /** 可点击把命令预填到聊天栏的按钮（不直接发送）。 */
+    public static MutableComponent suggestCommandButton(String label, ChatFormatting color,
+                                                        String command, String hover) {
+        return UiBackend.suggestCommandButton(label, color, command, hover);
+    }
+
     /** 给已有组件加“点击打开文件/文件夹”的点击事件（保留原样式）。 */
     public static Component withOpenFile(Component component, String path) {
         return UiBackend.withOpenFile(component, path);

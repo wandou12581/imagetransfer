@@ -36,7 +36,8 @@ public final class HostHttp {
         }
 
         public static Result fail(String error) {
-            return new Result(false, "", error == null ? "unknown" : error);
+            String reason = error == null || error.isBlank() ? "unknown_error" : error;
+            return new Result(false, "", reason);
         }
     }
 
@@ -117,7 +118,19 @@ public final class HostHttp {
                 ? "file" : cfg.imageHostFormField.trim();
         String safeName = filename.replace("\"", "_").replace("\r", "_").replace("\n", "_");
         String mime = mimeOf(filename);
-        ByteArrayOutputStream out = new ByteArrayOutputStream(bytes.length + 512);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(bytes.length + 1024);
+        // 1A：先写普通文本表单字段（如 expire=72h、reqtype=fileupload、time=72h），再写文件字段。
+        String rawFields = RelayConfig.unwrapListBrackets(cfg.imageHostFormFields);
+        if (rawFields == null) rawFields = "";
+        if (!rawFields.isEmpty()) {
+            for (String part : rawFields.split(";")) {
+                String p = part.trim();
+                if (p.isEmpty()) continue;
+                int eq = p.indexOf('=');
+                if (eq <= 0 || eq == p.length() - 1) continue;
+                appendTextPart(out, boundary, p.substring(0, eq).trim(), p.substring(eq + 1).trim());
+            }
+        }
         out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(("Content-Disposition: form-data; name=\"" + field + "\"; filename=\"" + safeName + "\"\r\n")
                 .getBytes(StandardCharsets.UTF_8));
@@ -132,14 +145,85 @@ public final class HostHttp {
         addAuthHeaders(rb, cfg);
         HttpResponse<String> resp = client.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         String body = resp.body() == null ? "" : resp.body();
+        String contentType = resp.headers().firstValue("Content-Type").orElse("").trim();
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            return Result.fail("http_" + resp.statusCode() + snippet(errorText(parse(body), body)));
+            return Result.fail(httpFailure(resp.statusCode(), body));
         }
-        JsonElement root = parse(body);
         String path = cfg.imageHostResponseUrlPath == null ? "" : cfg.imageHostResponseUrlPath.trim();
+        String fmt = cfg.imageHostResponseFormat == null ? "json"
+                : cfg.imageHostResponseFormat.trim().toLowerCase(java.util.Locale.ROOT);
+        // 1B：纯文本响应，仅接受单个 http(s) URL。
+        if ("text".equals(fmt)) {
+            String url = plainTextUrl(body);
+            if (url != null) return Result.ok(url);
+            if (body.isBlank()) return Result.fail("empty_response: HTTP " + resp.statusCode() + " 响应为空");
+            return Result.fail("text_response_not_url: " + responseSummary(resp.statusCode(), contentType, body));
+        }
+        if (body.isBlank()) return Result.fail("empty_response: HTTP " + resp.statusCode() + " 响应为空");
+        JsonElement root = parse(body);
+        if (root == null) {
+            if ("auto".equals(fmt)) {
+                String url = plainTextUrl(body);
+                if (url != null) return Result.ok(url);
+                return Result.fail("auto_failed: response_not_json; " + responseSummary(resp.statusCode(), contentType, body));
+            }
+            return Result.fail("response_not_json: " + responseSummary(resp.statusCode(), contentType, body));
+        }
+        if (!root.isJsonObject() && !root.isJsonArray()) {
+            if ("auto".equals(fmt)) {
+                String url = plainTextUrl(body);
+                if (url != null) return Result.ok(url);
+                return Result.fail("auto_failed: response_not_json; " + responseSummary(resp.statusCode(), contentType, body));
+            }
+            return Result.fail("response_not_json: " + responseSummary(resp.statusCode(), contentType, body));
+        }
+        if (path.isEmpty()) {
+            String url = plainTextUrl(body);
+            if (url != null) return Result.ok(url);
+            return Result.fail("response_url_path_missing: imageHost.responseUrlPath 为空（HTTP "
+                    + resp.statusCode() + "）");
+        }
         String url = stringAt(root, path);
         if (isHttpUrl(url)) return Result.ok(url);
-        return Result.fail(snippet(errorText(root, body)));
+        if ("auto".equals(fmt)) {
+            String plain = plainTextUrl(body);
+            if (plain != null) return Result.ok(plain);
+        }
+        JsonElement value = at(root, path);
+        String reason;
+        if (value == null || value.isJsonNull()) {
+            reason = "response_url_missing: 路径 " + snippet(path) + " 不存在（HTTP " + resp.statusCode() + "）";
+        } else if (!value.isJsonPrimitive()) {
+            reason = "response_url_not_string: 路径 " + snippet(path) + " 不是字符串（HTTP " + resp.statusCode() + "）";
+        } else {
+            reason = "response_url_invalid: 路径 " + snippet(path) + " 不是 http(s) URL（HTTP "
+                    + resp.statusCode() + "）";
+        }
+        String hint = errorText(root, body);
+        if (!hint.isBlank()) reason += "；响应消息：" + snippet(hint);
+        return Result.fail(reason);
+    }
+
+    private static void appendTextPart(ByteArrayOutputStream out, String boundary, String name, String value)
+            throws IOException {
+        String safeName = name.replace("\"", "_").replace("\r", "_").replace("\n", "_");
+        String safeValue = value.replace("\r", " ").replace("\n", " ");
+        out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(("Content-Disposition: form-data; name=\"" + safeName + "\"\r\n\r\n")
+                .getBytes(StandardCharsets.UTF_8));
+        out.write(safeValue.getBytes(StandardCharsets.UTF_8));
+        out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 纯文本响应只接受去空白后的单个 http(s) URL，避免把 HTML/错误页误当外链。 */
+    private static String plainTextUrl(String body) {
+        if (body == null) return null;
+        String s = body.trim();
+        if (s.isEmpty() || s.length() > 1000) return null;
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) return null;
+        }
+        return isHttpUrl(s) ? s : null;
     }
 
     private static Result uploadMcp(HttpClient client, RelayConfig cfg, Path file, String filename, byte[] bytes,
@@ -171,18 +255,24 @@ public final class HostHttp {
         addAuthHeaders(rb, cfg);
         HttpResponse<String> resp = client.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         String body = resp.body() == null ? "" : resp.body();
+        String contentType = resp.headers().firstValue("Content-Type").orElse("").trim();
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            return Result.fail("http_" + resp.statusCode() + snippet(errorText(parse(body), body)));
+            return Result.fail(httpFailure(resp.statusCode(), body));
         }
+        if (body.isBlank()) return Result.fail("empty_response: HTTP " + resp.statusCode() + " 响应为空");
         JsonElement root = parse(body);
+        if (root == null || !root.isJsonObject()) {
+            return Result.fail("response_not_json: " + responseSummary(resp.statusCode(), contentType, body));
+        }
         if (root != null && root.isJsonObject() && root.getAsJsonObject().has("error")) {
             String msg = firstText(root, "error.message", "error");
-            if (!msg.isBlank()) return Result.fail(snippet(msg));
+            if (!msg.isBlank()) return Result.fail("mcp_error: " + snippet(msg));
         }
         JsonElement result = at(root, "result");
         if (result != null && result.isJsonObject() && result.getAsJsonObject().has("isError")
                 && result.getAsJsonObject().get("isError").getAsBoolean()) {
-            return Result.fail(snippet(firstText(root, "result.content[0].text", "result.error.message", "error.message")));
+            String msg = firstText(root, "result.content[0].text", "result.error.message", "error.message");
+            return Result.fail("mcp_tool_error: " + snippet(msg.isBlank() ? "result.isError=true" : msg));
         }
         String path = cfg.imageHostResponseUrlPath == null ? "" : cfg.imageHostResponseUrlPath.trim();
         if (path.isEmpty()) path = "result.structuredContent.url";
@@ -199,11 +289,15 @@ public final class HostHttp {
             }
         }
         if (isHttpUrl(url)) return Result.ok(url);
-        return Result.fail(snippet(firstText(root, "result.content[0].text", "error.message", "error")));
+        String reason = "mcp_url_missing: 路径 " + snippet(path) + " 未取到 http(s) URL";
+        String hint = firstText(root, "result.content[0].text", "error.message", "error");
+        if (!hint.isBlank()) reason += "；响应消息：" + snippet(hint);
+        return Result.fail(reason);
     }
 
     private static void addAuthHeaders(HttpRequest.Builder rb, RelayConfig cfg) {
-        String tpl = cfg.imageHostAuthHeader == null ? "" : cfg.imageHostAuthHeader.trim();
+        String tpl = RelayConfig.unwrapListBrackets(cfg.imageHostAuthHeader);
+        if (tpl == null) tpl = "";
         if (tpl.isEmpty() && cfg.imageHostIsMcp()) {
             tpl = "Authorization: Bearer {apiKey}";
         }
@@ -252,9 +346,34 @@ public final class HostHttp {
         return msg.isBlank() ? "" : msg;
     }
 
+    /** 非 2xx 的错误原因：优先 JSON 错误字段，其次响应正文，最后给出空响应原因；保留 http_<status> 前缀。 */
+    private static String httpFailure(int status, String body) {
+        String hint = errorText(parse(body), body);
+        if (hint.isBlank() && body != null) hint = body.trim();
+        if (hint.isBlank()) return "http_" + status + ": empty_response";
+        return "http_" + status + ": " + snippet(hint);
+    }
+
+    /** 2xx 但解析/取 URL 失败时的安全摘要：不输出请求头/请求体，正文和 Content-Type 都截断并脱敏。 */
+    private static String responseSummary(int status, String contentType, String body) {
+        StringBuilder sb = new StringBuilder("HTTP ").append(status);
+        if (contentType != null && !contentType.isBlank()) {
+            sb.append(", content-type=").append(snippet(contentType));
+        }
+        if (body != null && !body.isBlank()) {
+            sb.append(", body=").append(snippet(body));
+        } else {
+            sb.append(", body=<empty>");
+        }
+        return sb.toString();
+    }
+
     private static String snippet(String s) {
         if (s == null) return "";
         String t = s.replaceAll("\\s+", " ").trim();
+        // 失败摘要里也可能出现图床的删除令牌/密钥或签名 URL；先脱敏再截断。
+        t = t.replaceAll("(?i)(\"?(?:delete_token|token|api_?key|api_?secret|secret|authorization|password|passwd)\"?\\s*[:=]\\s*\"?)[^\"\\s,;&}]+", "$1***");
+        t = t.replaceAll("(?i)([?&](?:key|token|delete_token|secret|signature|sig)=)[^&\\s]+", "$1***");
         if (t.length() > 160) t = t.substring(0, 160) + "…";
         return t;
     }

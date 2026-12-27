@@ -83,6 +83,10 @@ public final class RelayConfig {
     public String imageHostProxy = "";
     public String imageHostDirectoryPath = "";
     public String imageHostFormField = "file";
+    /** multipart 附加普通表单字段，分号分隔 name=value；默认空。仅 multipart 生效。 */
+    public String imageHostFormFields = "";
+    /** multipart 响应格式：json（默认）| text（正文即单行 URL）| auto（先 JSON 路径，失败再试纯文本 URL）。 */
+    public String imageHostResponseFormat = "json";
     public String imageHostMcpTool = "upload_image";
     public String imageHostMcpFormat = "original";
     public int imageHostTimeoutMs = 15000;
@@ -90,7 +94,18 @@ public final class RelayConfig {
     public int imageHostRetryBackoffMs = 1000;
     public int imageHostPublishTimeoutSeconds = 20;
     public int imageHostQueueCapacity = 64;
-    public int imageHostHostIndexRetentionDays = 30;
+    /** 服务端索引保留天数：host-index 用 R 天，private-index 多留 1 天；0 = 都不清理。 */
+    public int indexRetentionDays = 30;
+
+    /** 每个玩家排队等待的图片数上限（不含正在传输的那一张）。 */
+    public int queueMaxUpload = 8;
+    public int queueMaxDownload = 8;
+
+    // ---- 图传加密（仅客户端↔服务端图片字节；图床链路不加密）----
+    public boolean imageCryptoEnabled = true;
+    public String imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
+    /** 内部迁移标记：旧配置已执行“默认开启”迁移后为 true。 */
+    boolean imageCryptoDefaultOnMigrated;
 
     // ---- 日志 ----
     public String logLevel = "info";
@@ -127,15 +142,31 @@ public final class RelayConfig {
         return "mcp".equalsIgnoreCase(imageHostRequestType);
     }
 
+    /**
+     * 列表型配置（imageHost.authHeader / imageHost.formFields）支持可选外层 [ ]。
+     * 返回去掉外层后的内容（空列表返回空串）；括号不配对返回 null。
+     */
+    public static String unwrapListBrackets(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        boolean left = s.startsWith("[");
+        boolean right = s.endsWith("]");
+        if (left != right) return null;
+        if (!left) return s;
+        return s.substring(1, s.length() - 1).trim();
+    }
+
+    /** 生成默认配置时把列表值统一写成 [] 或 [ 值; 值 ]；不合法括号保留原样，由校验报错。 */
+    private static String writeListBrackets(String raw) {
+        String inner = unwrapListBrackets(raw);
+        if (inner == null) return raw == null ? "" : raw.trim();
+        return inner.isEmpty() ? "[]" : "[ " + inner + " ]";
+    }
+
     /** 图床配置是否完整可用；不可用时不会走图床，继续走现有中继。 */
     public boolean imageHostActive() {
-        if (!imageHostEnabled) return false;
-        if (imageHostUploadUrl == null || imageHostUploadUrl.isBlank()) return false;
-        if (imageHostIsMcp()) {
-            return imageHostApiKey != null && !imageHostApiKey.isBlank();
-        }
-        if (!"multipart".equalsIgnoreCase(imageHostRequestType)) return false;
-        return imageHostResponseUrlPath != null && !imageHostResponseUrlPath.isBlank();
+        return imageHostConfigProblem().isEmpty();
     }
 
     public String imageHostConfigProblem() {
@@ -144,11 +175,31 @@ public final class RelayConfig {
         if (!imageHostIsMcp() && !"multipart".equalsIgnoreCase(imageHostRequestType)) {
             return "imageHost.requestType 只能是 multipart 或 mcp";
         }
+        if (unwrapListBrackets(imageHostAuthHeader) == null) {
+            return "imageHost.authHeader 外层 [ ] 不配对";
+        }
         if (imageHostIsMcp() && (imageHostApiKey == null || imageHostApiKey.isBlank())) {
             return "缺少 imageHost.apiKey";
         }
-        if (!imageHostIsMcp() && (imageHostResponseUrlPath == null || imageHostResponseUrlPath.isBlank())) {
-            return "缺少 imageHost.responseUrlPath";
+        if (!imageHostIsMcp()) {
+            boolean textFormat = !"json".equalsIgnoreCase(imageHostResponseFormat);
+            if (!textFormat && (imageHostResponseUrlPath == null || imageHostResponseUrlPath.isBlank())) {
+                return "缺少 imageHost.responseUrlPath";
+            }
+            if (unwrapListBrackets(imageHostFormFields) == null) {
+                return "imageHost.formFields 外层 [ ] 不配对";
+            }
+            String fields = unwrapListBrackets(imageHostFormFields);
+            if (!fields.isEmpty()) {
+                for (String part : fields.split(";")) {
+                    String p = part.trim();
+                    if (p.isEmpty()) continue;
+                    int eq = p.indexOf('=');
+                    if (eq <= 0 || eq == p.length() - 1) {
+                        return "imageHost.formFields 格式应为 name=value; name=value";
+                    }
+                }
+            }
         }
         return "";
     }
@@ -172,6 +223,14 @@ public final class RelayConfig {
                 }
             } catch (IOException e) {
                 ImageRelay.LOGGER.warn("[ImageRelay] 读取配置失败，使用默认值: {}", e.getMessage());
+            }
+        }
+        // 旧键迁移：imageHost.hostIndexRetentionDays → indexRetentionDays
+        if (kv.containsKey("imageHost.hostIndexRetentionDays")) {
+            String old = kv.remove("imageHost.hostIndexRetentionDays");
+            if (!kv.containsKey("indexRetentionDays") && old != null) {
+                kv.put("indexRetentionDays", old);
+                ImageRelay.LOGGER.info("[ImageTransfer] 已将 imageHost.hostIndexRetentionDays 迁移为 indexRetentionDays");
             }
         }
         c.apply(kv);
@@ -237,6 +296,8 @@ public final class RelayConfig {
                     case "imageHost.proxy" -> imageHostProxy = v;
                     case "imageHost.directoryPath" -> imageHostDirectoryPath = v;
                     case "imageHost.formField" -> imageHostFormField = v;
+                    case "imageHost.formFields" -> imageHostFormFields = v;
+                    case "imageHost.responseFormat" -> imageHostResponseFormat = v;
                     case "imageHost.mcpTool" -> imageHostMcpTool = v;
                     case "imageHost.mcpFormat" -> imageHostMcpFormat = v;
                     case "imageHost.timeoutMs" -> imageHostTimeoutMs = integer(v, imageHostTimeoutMs);
@@ -244,7 +305,12 @@ public final class RelayConfig {
                     case "imageHost.retryBackoffMs" -> imageHostRetryBackoffMs = integer(v, imageHostRetryBackoffMs);
                     case "imageHost.publishTimeoutSeconds" -> imageHostPublishTimeoutSeconds = integer(v, imageHostPublishTimeoutSeconds);
                     case "imageHost.queueCapacity" -> imageHostQueueCapacity = integer(v, imageHostQueueCapacity);
-                    case "imageHost.hostIndexRetentionDays" -> imageHostHostIndexRetentionDays = integer(v, imageHostHostIndexRetentionDays);
+                    case "indexRetentionDays" -> indexRetentionDays = integer(v, indexRetentionDays);
+                    case "queueMaxUpload" -> queueMaxUpload = integer(v, queueMaxUpload);
+                    case "queueMaxDownload" -> queueMaxDownload = integer(v, queueMaxDownload);
+                    case "imageCrypto.enabled" -> imageCryptoEnabled = bool(v, imageCryptoEnabled);
+                    case "imageCrypto.key" -> imageCryptoKey = v;
+                    case "imageCrypto.defaultOnMigrated" -> imageCryptoDefaultOnMigrated = bool(v, imageCryptoDefaultOnMigrated);
                     case "logLevel" -> logLevel = v;
                     case "logRejectedUploads" -> logRejectedUploads = bool(v, logRejectedUploads);
                     default -> unknown.put(k, v);
@@ -282,6 +348,19 @@ public final class RelayConfig {
         if (!"mcp".equalsIgnoreCase(imageHostRequestType)) imageHostRequestType = "multipart";
         else imageHostRequestType = "mcp";
         if (imageHostFormField == null || imageHostFormField.isBlank()) imageHostFormField = "file";
+        imageHostAuthHeader = imageHostAuthHeader == null ? "" : imageHostAuthHeader.trim();
+        if (imageHostFormFields == null) imageHostFormFields = "";
+        else imageHostFormFields = imageHostFormFields.trim();
+        if (imageHostResponseFormat == null || imageHostResponseFormat.isBlank()) {
+            imageHostResponseFormat = "json";
+        } else {
+            imageHostResponseFormat = imageHostResponseFormat.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!imageHostResponseFormat.equals("json") && !imageHostResponseFormat.equals("text")
+                    && !imageHostResponseFormat.equals("auto")) {
+                ImageRelay.LOGGER.warn("[ImageRelay] imageHost.responseFormat 只能是 json / text / auto，已按 json 处理");
+                imageHostResponseFormat = "json";
+            }
+        }
         if (imageHostMcpTool == null || imageHostMcpTool.isBlank()) imageHostMcpTool = "upload_image";
         if (imageHostMcpFormat == null) imageHostMcpFormat = "original";
         imageHostTimeoutMs = clamp(imageHostTimeoutMs, 1000, 120000);
@@ -289,7 +368,36 @@ public final class RelayConfig {
         imageHostRetryBackoffMs = clamp(imageHostRetryBackoffMs, 0, 60000);
         imageHostPublishTimeoutSeconds = clamp(imageHostPublishTimeoutSeconds, 3, 120);
         imageHostQueueCapacity = clamp(imageHostQueueCapacity, 1, 1024);
-        imageHostHostIndexRetentionDays = clamp(imageHostHostIndexRetentionDays, 0, 3650);
+        indexRetentionDays = clamp(indexRetentionDays, 0, 3650);
+        queueMaxUpload = clamp(queueMaxUpload, 1, 64);
+        queueMaxDownload = clamp(queueMaxDownload, 1, 64);
+        imageCryptoKey = imageCryptoKey == null ? "" : imageCryptoKey.trim();
+        if (!imageCryptoDefaultOnMigrated) {
+            boolean oldConfig = !kv.isEmpty();
+            // 1.5.7 一次性迁移：旧配置强制开启；合法自定义密钥保留，缺失/非法回退内置默认密钥。
+            imageCryptoEnabled = true;
+            boolean usedDefault = false;
+            if (imageCryptoKey.isEmpty() || !com.imagerelay.crypto.CryptoUtil.isValidKey(imageCryptoKey)) {
+                imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
+                usedDefault = true;
+            }
+            imageCryptoDefaultOnMigrated = true;
+            if (oldConfig) {
+                ImageRelay.LOGGER.info("[ImageTransfer] 已迁移旧配置：图传加密默认开启（{}）",
+                        usedDefault ? "使用内置默认密钥" : "保留已有合法密钥");
+            }
+        } else if (imageCryptoEnabled) {
+            if (imageCryptoKey.isEmpty()) {
+                imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
+                ImageRelay.LOGGER.warn("[ImageTransfer] imageCrypto.key 为空，已回退内置默认密钥（公开可见，仅用于免配对；需要保密请用 /img server key reset）");
+            } else if (!com.imagerelay.crypto.CryptoUtil.isValidKey(imageCryptoKey)) {
+                imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
+                ImageRelay.LOGGER.warn("[ImageTransfer] imageCrypto.key 格式无效，已回退内置默认密钥（公开可见，仅用于免配对）");
+            }
+        } else if (!imageCryptoKey.isEmpty()
+                && !com.imagerelay.crypto.CryptoUtil.isValidKey(imageCryptoKey)) {
+            ImageRelay.LOGGER.error("[ImageTransfer] imageCrypto.key 格式无效：需要 32 字节 Base64URL 字符串（43 位）");
+        }
     }
 
     public void write(Path file) {
@@ -384,44 +492,82 @@ public final class RelayConfig {
         sb.append("# 皮肤文件总容量上限，单位 MB；0 = 不限\n");
         sb.append("skinMaxTotalMB = ").append(skinMaxTotalMB).append('\n');
         sb.append("# 每人最多保留的皮肤数\n");
-        sb.append("skinMaxPerPlayer = ").append(skinMaxPerPlayer).append('\n');
+        sb.append("skinMaxPerPlayer = ").append(skinMaxPerPlayer).append("\n\n");
 
         sb.append("# ---------- 图床（第三方 API，仅服务端）----------\n");
-        sb.append("# 以下键只能改配置文件（不能用命令）：\n");
-        sb.append("# enabled / requestType / uploadUrl / authHeader / responseUrlPath / apiKey / apiSecret /\n");
-        sb.append("# proxy / formField / mcpTool / mcpFormat / directoryPath\n");
         sb.append("# 默认关闭；开启后服务端接收上传再转图床，观看走图床外链，失败回落本地中继\n");
+        sb.append("# 分区：请求 → 认证 → 响应解析 → multipart 表单 → MCP 专用 → 运行参数\n");
+        sb.append("# 本段只能改配置文件（不能用命令）；运行参数也可用 /imagetransfer server set 修改\n");
+        sb.append("# 图床总开关；默认 false\n");
         sb.append("imageHost.enabled = ").append(imageHostEnabled).append('\n');
-        sb.append("# 上传协议：multipart（表单上传）| mcp（通过工具调用接口上传）\n");
+        sb.append("# 上传协议：multipart（默认，表单上传）| mcp（通过工具调用接口上传）\n");
         sb.append("imageHost.requestType = ").append(imageHostRequestType).append('\n');
-        sb.append("# 上传接口地址\n");
+        sb.append("# 上传接口地址；默认空。可直接在地址中带查询参数（如 key、expiration）\n");
         sb.append("imageHost.uploadUrl = ").append(imageHostUploadUrl).append('\n');
-        sb.append("# 认证头模板；多个头用 ; 分隔，占位 {apiKey} / {apiSecret}；留空时 mcp 默认 Authorization: Bearer {apiKey}\n");
-        sb.append("imageHost.authHeader = ").append(imageHostAuthHeader).append('\n');
-        sb.append("# 从 JSON 响应取外链的字段路径（multipart 必填，如 data.url；mcp 默认 result.structuredContent.url）\n");
-        sb.append("imageHost.responseUrlPath = ").append(imageHostResponseUrlPath).append('\n');
-        sb.append("# API 密钥；仅配置文件，日志不输出、命令 list 不显示\n");
+        sb.append("\n# 认证头模板；默认空列表 []。多个头用 ; 分隔；占位 {apiKey} / {apiSecret}\n");
+        sb.append("# 写法：[ Header: value; Header2: value2 ]；外层 [ ] 可省略（旧写法兼容）\n");
+        sb.append("# 示例：[ Accept: application/json; Authorization: Bearer {apiKey} ]\n");
+        sb.append("# mcp 协议且列表为空时，默认使用 Authorization: Bearer {apiKey}\n");
+        sb.append("imageHost.authHeader = ").append(writeListBrackets(imageHostAuthHeader)).append('\n');
+        sb.append("# API 密钥；填占位 {apiKey} 要替换的原值，不带 Bearer 前缀或引号；默认空\n");
+        sb.append("# 仅配置文件可写，不写日志、命令 list 不显示；不用时留空\n");
         sb.append("imageHost.apiKey = ").append(imageHostApiKey).append('\n');
-        sb.append("# 第二密钥；可为空（认证头占位 {apiSecret} 时使用）\n");
+        sb.append("# 第二密钥；仅认证头使用 {apiSecret} 占位时需要；默认空\n");
         sb.append("imageHost.apiSecret = ").append(imageHostApiSecret).append('\n');
-        sb.append("# 服务端访问图床用的 HTTP(S) 代理，可空（如 http://127.0.0.1:7897）\n");
+        sb.append("# 服务端访问图床用的 HTTP(S) 代理；默认空（如 http://127.0.0.1:7897）\n");
         sb.append("imageHost.proxy = ").append(imageHostProxy).append('\n');
-        sb.append("# multipart 专用：表单文件字段名（默认 file）\n");
+        sb.append("\n# 从 JSON 响应取外链的字段路径；默认空\n");
+        sb.append("# multipart 的 json 模式必填（如 data.url、data.links.url、files[0].url）；text / auto 可留空\n");
+        sb.append("# mcp 默认 result.structuredContent.url\n");
+        sb.append("imageHost.responseUrlPath = ").append(imageHostResponseUrlPath).append('\n');
+        sb.append("# multipart 响应格式：json（默认）| text | auto\n");
+        sb.append("#   json：按 responseUrlPath 从 JSON 取外链\n");
+        sb.append("#   text：正文就是单行 http(s) URL；responseUrlPath 可留空\n");
+        sb.append("#   auto：先按 JSON 路径，取不到再按 text 解析；responseUrlPath 可留空\n");
+        sb.append("imageHost.responseFormat = ").append(imageHostResponseFormat).append('\n');
+        sb.append("\n# 文件字段名；默认 file\n");
         sb.append("imageHost.formField = ").append(imageHostFormField).append('\n');
-        sb.append("# ---------- MCP 专用 ----------\n");
-        sb.append("# 工具名（保持默认即可）\n");
+        sb.append("# 附加普通表单字段；默认空列表 []。格式 name=value; name=value（值不能含分号或换行）\n");
+        sb.append("# 写法：[ name=value; name2=value2 ]；外层 [ ] 可省略（旧写法兼容）\n");
+        sb.append("# 示例（二选一）：[ expire=72h ]        或        [ reqtype=fileupload; time=72h ]\n");
+        sb.append("# 仅 multipart 生效；括号不配对或格式错误会使图床配置失效并回退本地中继\n");
+        sb.append("imageHost.formFields = ").append(writeListBrackets(imageHostFormFields)).append('\n');
+        sb.append("\n# ---------- MCP 专用（requestType = mcp 时使用；multipart 模式忽略）----------\n");
+        sb.append("# 工具名（保持默认即可）；默认 upload_image\n");
         sb.append("imageHost.mcpTool = ").append(imageHostMcpTool).append('\n');
-        sb.append("# format 参数（默认 original；留空则不传）\n");
+        sb.append("# format 参数；默认 original；留空则不传\n");
         sb.append("imageHost.mcpFormat = ").append(imageHostMcpFormat).append('\n');
-        sb.append("# 目标目录（留空=服务端默认）\n");
+        sb.append("# 目标目录；默认空 = 服务端默认\n");
         sb.append("imageHost.directoryPath = ").append(imageHostDirectoryPath).append('\n');
-        sb.append("# 以下运行参数也可用 /imagetransfer server set 修改\n");
+        sb.append("\n# ---------- 图床运行参数（也可用 /imagetransfer server set 修改）----------\n");
+        sb.append("# 图床请求超时，单位 毫秒；默认 15000（允许 1000–120000）\n");
         sb.append("imageHost.timeoutMs = ").append(imageHostTimeoutMs).append('\n');
+        sb.append("# 失败重试次数；默认 3（允许 1–10）\n");
         sb.append("imageHost.maxAttempts = ").append(imageHostMaxAttempts).append('\n');
+        sb.append("# 重试退避，单位 毫秒；默认 1000（允许 0–60000）\n");
         sb.append("imageHost.retryBackoffMs = ").append(imageHostRetryBackoffMs).append('\n');
+        sb.append("# 等待图床发布结果的超时，单位 秒；默认 20（允许 3–120）\n");
         sb.append("imageHost.publishTimeoutSeconds = ").append(imageHostPublishTimeoutSeconds).append('\n');
-        sb.append("imageHost.queueCapacity = ").append(imageHostQueueCapacity).append('\n');
-        sb.append("imageHost.hostIndexRetentionDays = ").append(imageHostHostIndexRetentionDays).append('\n');
+        sb.append("# 图床发布队列容量；默认 64（允许 1–1024）\n");
+        sb.append("imageHost.queueCapacity = ").append(imageHostQueueCapacity).append("\n\n");
+        sb.append("# ---------- 索引与排队上限 ----------\n");
+        sb.append("# host-index 保留天数；private-index 会自动多留 1 天（0 = 都不清理）\n");
+        sb.append("indexRetentionDays = ").append(indexRetentionDays).append('\n');
+        sb.append("# 每个玩家排队等待的图片数上限（不含正在传输的那一张；满了丢最旧一条，静默）\n");
+        sb.append("queueMaxUpload = ").append(queueMaxUpload).append('\n');
+        sb.append("queueMaxDownload = ").append(queueMaxDownload).append("\n\n");
+
+        sb.append("# ---------- 图传加密（仅游戏服图片通道加密；图床外链/聊天/磁盘不加密）----------\n");
+        sb.append("# 默认开启；首次加载旧配置会强制开启，之后可手动改 false 关闭\n");
+        sb.append("# 仅游戏服图片通道加密（客户端↔服务端图片分块/皮肤，AES-256-GCM）；图床外链、聊天/元数据、磁盘不加密\n");
+        sb.append("# 内置默认密钥（与客户端一致，公开可见，仅用于免配对；需要保密请用 /img server key reset）：")
+                .append(com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY).append('\n');
+        sb.append("imageCrypto.enabled = ").append(imageCryptoEnabled).append('\n');
+        sb.append("# 当前生效密钥（32 字节 Base64URL，43 位）；缺失/格式错误时回退上面的内置默认密钥\n");
+        sb.append("# 仅配置文件与 OP4 命令 /img server key list|reset 可接触，不写入日志\n");
+        sb.append("imageCrypto.key = ").append(imageCryptoKey).append('\n');
+        sb.append("# 内部迁移标记：旧配置的默认开启迁移已完成，不要手动修改\n");
+        sb.append("imageCrypto.defaultOnMigrated = ").append(imageCryptoDefaultOnMigrated).append("\n\n");
 
         sb.append("# ---------- 日志 ----------\n");
         sb.append("logLevel = ").append(logLevel).append('\n');

@@ -111,8 +111,17 @@ public final class MediaSender {
     private static void streamNow(ServerPlayer player, String mediaId, byte[] bytes) {
         for (int offset = 0; offset < bytes.length; offset += MediaIds.CHUNK_BYTES) {
             int len = Math.min(MediaIds.CHUNK_BYTES, bytes.length - offset);
+            byte[] chunk = Arrays.copyOfRange(bytes, offset, offset + len);
+            if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.enabled()) {
+                chunk = ImageRelay.CRYPTO.encryptFor(player,
+                        "D|" + mediaId + "|" + offset + "|" + bytes.length, chunk);
+                if (chunk == null) {
+                    ImageRelay.CRYPTO.sendKeyRequired(player, mediaId);
+                    return;
+                }
+            }
             ServerPlayNetworking.send(player, new MediaPayloads.Data(
-                    mediaId, offset, bytes.length, Arrays.copyOfRange(bytes, offset, offset + len)));
+                    mediaId, offset, bytes.length, chunk));
         }
     }
 
@@ -129,6 +138,11 @@ public final class MediaSender {
             if (s == null) break;
             if (s.player.isRemoved() || s.player.hasDisconnected()) {
                 release(s);
+                continue;
+            }
+            if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.isLocked(s.player)) {
+                release(s);
+                ImageRelay.CRYPTO.sendKeyRequired(s.player, s.mediaId);
                 continue;
             }
             UUID uuid = s.player.getUUID();
@@ -149,9 +163,18 @@ public final class MediaSender {
                 release(s);
                 continue;
             }
+            byte[] chunk = Arrays.copyOfRange(s.shared.bytes, s.offset, s.offset + len);
+            if (ImageRelay.CRYPTO != null && ImageRelay.CRYPTO.enabled()) {
+                chunk = ImageRelay.CRYPTO.encryptFor(s.player,
+                        "D|" + s.mediaId + "|" + s.offset + "|" + s.shared.bytes.length, chunk);
+                if (chunk == null) {
+                    release(s);
+                    ImageRelay.CRYPTO.sendKeyRequired(s.player, s.mediaId);
+                    continue;
+                }
+            }
             ServerPlayNetworking.send(s.player, new MediaPayloads.Data(
-                    s.mediaId, s.offset, s.shared.bytes.length,
-                    Arrays.copyOfRange(s.shared.bytes, s.offset, s.offset + len)));
+                    s.mediaId, s.offset, s.shared.bytes.length, chunk));
             s.offset += len;
             budget -= len;
             perPlayer.merge(uuid, len, Integer::sum);

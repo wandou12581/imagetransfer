@@ -54,6 +54,7 @@ public final class PrivateImageService {
     private final Map<String, Share> mediaShares = new HashMap<>();
     private final Map<String, Share> shortShares = new HashMap<>();
     private volatile MinecraftServer server;
+    private int pruneCounter;
 
     public PrivateImageService(Path gameDir) {
         this.file = Paths.serverRoot(gameDir).resolve("private-index.json");
@@ -136,6 +137,14 @@ public final class PrivateImageService {
             }
         }
         if (changed) save();
+    }
+
+    /** 服务端定时清理：host-index 保留 R 天，private ACL 多留 1 天，避免外链索引还在而 ACL 先消失。 */
+    public synchronized void tick(long now, int indexRetentionDays) {
+        if (indexRetentionDays <= 0) return;
+        if (++pruneCounter % 1200 != 0) return;
+        long cutoff = now - (indexRetentionDays + 1L) * 24L * 3600L * 1000L;
+        prune(cutoff);
     }
 
     public synchronized void send(ServerPlayer sender, MediaPayloads.PrivateImageSend msg) {

@@ -64,6 +64,11 @@ public final class PrivateCommands {
         else if (s.startsWith("imagetransfer ")) root = "imagetransfer";
         else return false;
         String rest = s.substring(root.length()).trim();
+        if (rest.equals("key") || rest.startsWith("key ")) {
+            String key = rest.length() > 3 ? rest.substring(4).trim() : "";
+            ClientCrypto.submitKey(key);
+            return true;
+        }
         if (rest.equals("send") || rest.startsWith("send ")) {
             String tail = rest.length() > 4 ? rest.substring(5).trim() : "";
             String[] split = splitPlayer(tail);
@@ -220,12 +225,20 @@ public final class PrivateCommands {
             CommandNode<SharedSuggestionProvider> existing = dispatcher.getRoot().getChild(root);
             if (existing == null) {
                 dispatcher.register(LiteralArgumentBuilder.<SharedSuggestionProvider>literal(root)
-                        .then(sendNode()).then(relayNode()));
+                        .then(sendNode()).then(relayNode()).then(keyNode()));
             } else {
                 if (existing.getChild("send") == null) existing.addChild(sendNode().build());
                 if (existing.getChild("relay") == null) existing.addChild(relayNode().build());
+                if (existing.getChild("key") == null) existing.addChild(keyNode().build());
             }
         }
+    }
+
+    private static LiteralArgumentBuilder<SharedSuggestionProvider> keyNode() {
+        return LiteralArgumentBuilder.<SharedSuggestionProvider>literal("key")
+                .then(RequiredArgumentBuilder.<SharedSuggestionProvider, String>argument("key",
+                                StringArgumentType.greedyString())
+                        .executes(ctx -> 1));
     }
 
     private static LiteralArgumentBuilder<SharedSuggestionProvider> sendNode() {

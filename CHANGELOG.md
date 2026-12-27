@@ -1,4 +1,4 @@
-# 更新记录（0.3.0 → 1.4.0-beta）
+# 更新记录（0.3.0 → 1.5.9）
 
 > 说明：标 **⚠️ 协议** 的版本新增/修改了自定义网络包，服务端与客户端必须同版本。
 
@@ -179,3 +179,70 @@
 - [下载原图] 恢复悬浮提示，relay/host 两种消息均显示 原图较大，下载会缓慢；
 - 缺空格拖拽提示改为 [图传] 需要在玩家名尾部添加空格；
 - 图床复用已有外链、预览发布成功、无预览仅发布原图成功均补 INFO 日志，避免复用缓存时误以为“没有上传图床”。
+
+## 1.5.9
+
+- 默认密钥静默验证成功日志去掉括号说明，改为 `[ImageCache] 图传默认密钥验证成功`（有待续任务时后缀 `，继续排队传输`）。
+- 加密启用提示文案明确为“仅游戏服图片通道加密”：服务端日志改为 `[ImageTransfer] 图传加密已启用：仅游戏服图片通道加密（AES-256-GCM；客户端↔服务端图片字节，图床外链、聊天/元数据、磁盘不加密）`；README 与默认 `server.conf` 注释同步。**只在服务端日志/配置注释/README 中说明，不发送到玩家聊天栏**；不改变任何加密范围或协议。
+
+## 1.5.8
+
+- **免配对默认密钥静默验证**：使用内置默认密钥自动验证成功时不再向聊天栏发送 `密钥已验证`（有待续任务时也不发 `续传图片中...`），改为只写客户端日志 `[ImageCache] 图传默认密钥验证成功...`；仍有排队任务时继续自动续传。
+- 默认密钥验证失败/超时只写日志；管理员 key reset 后默认密钥不匹配时仍显示原来的重置提示，手动 `/img key` 和记住密钥成功的提示保持不变。
+- 不改变配置、密钥、协议和 1.5.7 的自动回落逻辑。
+
+## 1.5.7
+
+- **图传加密默认开启 + 内置公开默认密钥**：`imageCrypto.enabled` 默认 `true`；`server.conf` 的 `imageCrypto.key` 默认使用内置 32 字节 Base64URL 默认密钥（与客户端一致，注释里写明默认密钥）。默认密钥随模组分发、公开可见，只用于免配对，不是保密密钥；需要保密请用 `/img server key reset` 生成随机密钥。
+- **旧 `server.conf` 一次性强制迁移**：首次加载旧配置时强制把 `imageCrypto.enabled` 改为 `true`；已有合法自定义密钥保留，空/非法则填入内置默认密钥；写回 `imageCrypto.defaultOnMigrated = true`，之后管理员可手动关闭，不会被再次强制打开。
+- **`/img server RDS`**：恢复为“加密开启 + 内置默认密钥 + 迁移标记完成”。`/img server key reset` 仍生成新的随机密钥并写回；重置后客户端需按原流程输入新密钥。
+- **客户端自动使用默认密钥**：`client.conf` 新增 `imageCryptoKey`（默认密钥，公开可见，仅用于免配对；加载时一律强制覆盖回内置默认值，误删/改坏会自愈；注释写明“不要更改”）。进服验证优先级：`crypto-keys.json` 记住的密钥 → 失败后自动回退默认密钥 → 默认失败静默等原提示；默认密钥验证成功不写入 `crypto-keys.json`；`/img key` 手动输入与记住逻辑、`CryptoReset` 提示流程保留（reset 后先试一次默认密钥，失败再提示）。
+- 默认开启加密后旧客户端无法图传（只能正常游玩）；图床外链/聊天元数据/磁盘仍不加密。
+
+## 1.5.6
+
+- **图床失败原因不再为空（1A）**：整理 `HostHttp` 所有失败分支并保证 `Result.error` 非空；`/imagetransfer host test`、图床发布日志与回落错误信息会自动带上原因。
+  - multipart：非 2xx 返回 `http_<状态码>: <JSON 错误字段或响应摘要>`；2xx 空响应返回 `empty_response`；`json` 模式响应不是 JSON 返回 `response_not_json: HTTP 状态/Content-Type/正文摘要`；`responseUrlPath` 不存在/不是字符串/不是 http(s) URL 分别返回 `response_url_missing`、`response_url_not_string`、`response_url_invalid`（带路径与 HTTP 状态）；`text` 模式返回 `text_response_not_url`；`auto` 都失败返回 `auto_failed`。
+  - MCP：`mcp_error`、`mcp_tool_error`、`mcp_url_missing`、`response_not_json`、`empty_response`、非 2xx 均不再为空。
+  - 失败摘要统一脱敏（token/delete_token/apiKey/secret/authorization/password 等字段与 query 中的 key/token/签名）并截断 160 字；不记录请求头/请求体；保留 `http_<状态码>` 前缀与重试分类。
+- 无配置、协议、客户端改动；版本升至 1.5.6。
+
+## 1.5.5
+
+- **列表型图床配置支持可选 `[ ]` 外层**：`imageHost.authHeader` 与 `imageHost.formFields` 可写成 `[]` 或 `[ 值; 值 ]`；外层 `[ ]` 可省略（旧写法继续兼容），只剥一层，括号不配对时 `imageHostConfigProblem()` 报错并使图床停用回退中继（`imageHost.authHeader 外层 [ ] 不配对` / `imageHost.formFields 外层 [ ] 不配对`）。
+- 新生成的默认配置中 `imageHost.authHeader = []`、`imageHost.formFields = []`（非空时生成 `[ ... ]`）；内部仍用 `;` 分隔，`{}` 仍只用于 `{apiKey}` / `{apiSecret}` 占位符。
+- **配置大段统一空行分隔**：皮肤与图床之间补空行；图床内部的请求/认证/响应/multipart/MCP/运行参数分组之间补空行；新增 `# ---------- 索引与排队上限 ----------` 段头并与图传加密、日志之前均隔空行。
+
+## 1.5.4
+
+- **图床默认配置可读性整理（仅注释与分组，不改行为/协议）**：
+  - 长注释拆成多行，逐项写默认值/单位/允许范围；`formFields` 改为两种二选一示例，不再把不同接口字段混写；`apiKey` 说明不带 `Bearer`/引号；`responseFormat` 三种模式分行说明；`responseUrlPath` 补充数组/嵌套路径示例。
+  - 生成配置按「请求 → 认证与凭据 → 响应解析 → multipart 表单 → MCP 专用 → 运行参数」分组；MCP 段标注仅 `requestType=mcp` 使用，multipart 忽略；运行参数逐项注释单位、默认值和允许范围。
+  - 顶部键名清单改为一句分区导览；只影响新生成的默认 `server.conf`，不迁移、不改写已有配置。
+
+## 1.5.3
+
+- **通用图床适配（1A 附加表单字段）**：新增 `imageHost.formFields`（分号分隔 `name=value`，仅 multipart 生效，默认空）；`HostHttp.uploadMultipart` 在文件字段前发送这些普通文本字段，可配置 `expire=72h`、`reqtype=fileupload; time=72h` 等，不再需要为单个图床写死代码；`imageHostConfigProblem`/`imageHostActive` 会校验字段格式，格式错误时图床不会启用（回退中继）。
+- **通用图床适配（1B 响应格式）**：新增 `imageHost.responseFormat = json | text | auto`（默认 json，行为不变）。`text` 接受 2xx 的纯文本单行 `http(s)` URL（如 Litterbox）；`auto` 先按 `responseUrlPath` 取 JSON URL，再尝试纯文本 URL；`text`/`auto` 允许 `responseUrlPath` 留空；无 URL 或非 2xx 时返回失败并保留纯文本错误片段。
+- 服务端默认 `server.conf` 补充 `formFields`/`responseFormat` 注释与默认值；不改网络包/客户端，旧配置与旧客户端行为不变。
+
+## 1.5.2
+
+- **修复续传上传被上传冷却拒绝**：`ClientCrypto.drainUploads` 不再一口气执行所有排队任务，改为逐张启动，相邻原图至少间隔 2 秒（服务端冷却 1.5 秒 + 余量）；续传调度窗口内（仍有排队/已调度/距上一张启动不足 2 秒）新发起的手动上传也进入同一队列，避免插队撞冷却；队列上限、满丢最旧静默、解锁后首张立即开始、`续传图片中...` 文案均不变。
+- 服务端上传冷却与协议不改；旧客户端不受影响。
+
+## 1.5.1
+
+- **队列上限**：新增服务端配置 `queueMaxUpload = 8`、`queueMaxDownload = 8`（每人排队图片数，不含正在传输的那一张；满时静默丢最旧一条，默认均为 8）；服务端通过 `QueueLimits` 载荷在进服/重载时下发给客户端，旧客户端忽略；上传队列（含皮肤）与下载队列都限制。
+- **未解锁提示**：未解锁时每张新收图/新发图各提示一次 `[图传] 该图片已加密，请输入密钥 [输入密钥]` / `[图传] 发送图片需要先输入密钥 [输入密钥]`；不再一次锁定只提示一次；同一请求等待中/KeyRequired 不重复提示。
+- **续传文案**：验证成功且有待续任务由 `[图传] 密钥已验证，正在继续图片传输…` 改为 `[图传] 续传图片中...`；无待续任务仍为 `密钥已验证`。
+- **索引保留期合并**：新增服务端 `indexRetentionDays = 30`（原 `imageHost.hostIndexRetentionDays` 自动迁移）；`host-index` 保留 R 天，`private-index` 保留 R+1 天（0=都不清理）；`private-index` 改由服务端定时独立清理，不再依赖媒体超 512MB 时顺带清理；不单独新增 private-index 配置。
+- 旧 ChatImage 兼容中转（`RelayStore`）加密暂不做。
+
+## 1.5.0-beta
+
+- **新增图传加密（仅客户端 ↔ 游戏服图片字节）**：AES-256-GCM 分块（上传分块、下载分块、皮肤上传）；挑战-HMAC 解锁，不发送密钥原文；仅加密图片字节，聊天/CICode/元数据、磁盘文件与图床链路不加密；
+- 服务端新增 imageCrypto.enabled（默认 false）、imageCrypto.key（32 字节 Base64URL，开启且为空自动生成）；/img server key list|reset（权限 4）、/img server RDS（权限 4，恢复默认配置并清空密钥）；/img client RDS（恢复默认配置并清除记住的密钥）；
+- 客户端 /img key <密钥> 本地命令（不发给服务端）；默认按服务器地址记住密钥；点 [输入密钥] 预填 /img key ；未解锁时收图/上传（含皮肤）排队，解锁后从头继续；密钥重置/关闭时在途流中止，不自动续传，按现有失败/重试提示；
+- 旧客户端在加密服仍可正常游玩，但不能上传/查看图传（提示联系管理员更新相关插件）；图床外链仍直接加载，不触发密钥提示；
+- 新增载荷 CryptoHello/CryptoProof/CryptoResult/KeyRequired/CryptoReset/ClientResetConfig。

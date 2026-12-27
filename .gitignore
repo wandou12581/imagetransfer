@@ -3,6 +3,7 @@ build/
 .gradle/
 run/
 dist/
+monitor/
 
 # 第三方编译期依赖（版权归原作者，不入库）
 libs/*.jar

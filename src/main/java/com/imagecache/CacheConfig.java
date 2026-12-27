@@ -44,6 +44,8 @@ public final class CacheConfig {
     public int previewQuality = 80;
     /** 原图小于这个 KB 时不生成预览。 */
     public int previewMinKB = 100;
+    /** 内置默认图传密钥：仅用于免配对，客户端始终强制回到此值，不要更改。 */
+    public String imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
 
     public long maxBytes() {
         return (long) maxTotalGB * 1024L * 1024L * 1024L;
@@ -81,6 +83,7 @@ public final class CacheConfig {
                         case "previewMaxEdge" -> c.previewMaxEdge = integer(v, c.previewMaxEdge);
                         case "previewQuality" -> c.previewQuality = integer(v, c.previewQuality);
                         case "previewMinKB" -> c.previewMinKB = integer(v, c.previewMinKB);
+                        case "imageCryptoKey" -> c.imageCryptoKey = v;
                         default -> ImageCacheMod.LOGGER.warn("[ImageCache] 未知配置项 {} = {}", k, v);
                     }
                 }
@@ -101,6 +104,8 @@ public final class CacheConfig {
             cachePath = "imagetransfer/client/cache";
             ImageCacheMod.LOGGER.info("[ImageCache] 缓存目录已迁移到新默认值 {}", cachePath);
         }
+        // 默认密钥只用于免配对兜底，客户端不允许自定义，加载时一律覆盖回内置默认值。
+        imageCryptoKey = com.imagerelay.crypto.CryptoUtil.DEFAULT_KEY;
     }
 
     private void clamp() {
@@ -159,6 +164,9 @@ public final class CacheConfig {
         lines.add("previewQuality = " + previewQuality);
         lines.add("# 原图小于这个 KB 时不生成预览");
         lines.add("previewMinKB = " + previewMinKB);
+        lines.add("");
+        lines.add("# 图传默认密钥（随模组分发，公开可见，仅用于免配对）；不要更改");
+        lines.add("imageCryptoKey = " + imageCryptoKey);
         lines.add("");
         lines.add("# 图床由服务端配置（server.conf 的 imageHost.*），客户端无图床开关");
         try {

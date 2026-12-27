@@ -7,16 +7,17 @@
 
 一个 jar 同时是服务端和客户端：服务端按内容 id 把图片落盘托管，客户端把本地图片上传成短链并在聊天栏里显示、缓存。
 
-> 支持 **Minecraft 1.20.5–1.20.6** 与 **1.21–1.21.1**（Fabric），同一 MC 段共用一个 jar。当前版本 **1.4.0-beta**。
+> 支持 **Minecraft 1.20.5–1.20.6** 与 **1.21–1.21.1**（Fabric），同一 MC 段共用一个 jar。当前版本 **1.5.9**。
 >
 > | MC 版本         | jar                                            | ChatImage             | FabricTailor（可选） |
 > | --------------- | ---------------------------------------------- | --------------------- | -------------------- |
-> | 1.20.5 / 1.20.6 | `ImageTransfer-1.20.5+1.20.6-fabric-1.4.0-beta.jar` | `1.4.7+1.20.5+fabric` | `2.4.2`              |
-> | 1.21 / 1.21.1   | `ImageTransfer-1.21+1.21.1-fabric-1.4.0-beta.jar`   | `1.4.7+1.21+fabric`   | `2.5.0`              |
+> | 1.20.5 / 1.20.6 | `ImageTransfer-1.20.5+1.20.6-fabric-1.5.9.jar` | `1.4.7+1.20.5+fabric` | `2.4.2`              |
+> | 1.21 / 1.21.1   | `ImageTransfer-1.21+1.21.1-fabric-1.5.9.jar`   | `1.4.7+1.21+fabric`   | `2.5.0`              |
 
 - **服务端**：内容寻址存储 + 按 tick 预算出站限速，只走游戏连接，不开 HTTP 端口；接图床时由服务端主动出站上传，客户端仍可回退中继；
 - **客户端**：拖拽 / 粘贴 / 手打路径都能发；普通发送由服务端决定走图床外链或 `file:///image_relay/<id>.<ext>` 中继，另支持 `/img send` 私发与 `/img relay` 强制中继；
 - **渲染**：装了 [ChatImage](https://github.com/kitUIN/ChatImage) 时借它内联显示；没装时进入“文本模式”，用按钮接收/拒收（带超时）。
+- **加密**：1.5.x 起图传加密默认开启，内置公开默认密钥免配对；仅游戏服图片通道加密，图床外链、聊天和磁盘不加密。
 
 ## 快速开始
 
@@ -62,6 +63,7 @@
   原图以 CICode 形式重新渲染一次，`[复制路径]` 复制真实缓存路径；
 
 - 缩略图加载失败会提示 `[图传] 图片加载失败：<短码> [重试]`；点击后立即显示 `[图传] 正在重新加载图片...`，成功（图床恢复或回落服务端中继）后会重新发送一次图片消息（CICode），仍失败重新给 `[重试]`，图片缺失提示 `图片已丢失：<短码>`；
+
 - 原图下载失败会提示原因并带 `[重试]`；成功后再点显示「重复操作」。
 
 ### B. 没装 [ChatImage](https://github.com/kitUIN/ChatImage)
@@ -155,6 +157,7 @@
         private-index.json 私发 ACL：媒体/图床短码 → owner + recipients
     client/
         cache/            客户端磁盘缓存（data / index.json）
+        crypto-keys.json  客户端按服务器记住的图传密钥（手动 / 记住的密钥，不含默认密钥）
 config/imagetransfer/
     server.conf           服务端配置
     client.conf           客户端配置
@@ -164,10 +167,11 @@ config/imagetransfer/
 
 ## 图床（1.3.0 起）
 
-服务端 `server.conf` 的 `imageHost.*` 可接第三方图床；**设了图床服务端就走图床，客户端不能选择走图床还是只走中继**。新协议只对支持的新客户端发送，旧客户端仍走中继。
+服务端 `server.conf` 的 `imageHost.*` 可接第三方图床；**设了图床服务端就走图床。新协议只对支持的新客户端发送，旧客户端仍走中继。
 
-配置键完整保留在 `server.conf`（含注释）：`enabled`、`requestType=multipart|mcp`、`uploadUrl`、认证字段、`responseUrlPath`、`formField`、MCP 字段、`proxy`、`directoryPath` 等仅配置文件可改；`timeoutMs`、`maxAttempts`、`retryBackoffMs`、`publishTimeoutSeconds`、`queueCapacity`、`hostIndexRetentionDays` 可用 `/imagetransfer server set` 修改。
+配置键完整保留在 `server.conf`（含注释）；仅配置文件可改的键、默认值和示例看注释即可。`timeoutMs`、`maxAttempts`、`retryBackoffMs`、`publishTimeoutSeconds`、`queueCapacity` 可用 `/imagetransfer server set` 修改。
 
+- **1.5.x 优化**：图床支持附加表单字段、`json|text|auto` 响应和可选 `[ ]` 列表写法（详见 `server.conf` 注释）；失败日志带脱敏原因；`indexRetentionDays` 默认 30（host-index R 天、private-index R+1 天，0 不清理）。
 - 客户端把原图/预览交给服务端，服务端保留并异步发布图床，外链 + 短码写入 `imagetransfer/server/host-index.json`；同一图片复用已有外链，不重复上传。
 - 消息用带 `#it=<短码>` 的图床外链显示缩略图，消息后统一 `[下载原图]`；回落顺序：图床原图 → 服务端原图 → 服务端预览 → `图片已丢失`；无预览时用原图外链当缩略图。
 - 图床失败（重试/退避/熔断后）静默回退 `file:///image_relay/<id>` 中继；上传超时不自动重试，仅连接/DNS/TLS 失败和 HTTP 408/429/503 等按 `maxAttempts` 重试。
@@ -188,6 +192,25 @@ config/imagetransfer/
 - 发送者只看到灰白斜体 `（[图传] 已悄悄发给 <玩家>）`，不显示图片、不产生公屏消息；接收者看到灰白斜体 `（<发送者>悄悄地说）： ` 后接图片/按钮。失败提示 `[图传] 上传失败: <原因>`。
 - 拖拽填路径：输入框以 `/img send <玩家> `、`/img relay `、`/img relay send <玩家> `（或 `/imagetransfer` 同款）开头且**末尾已有空格**时才追加单张路径，不自动发送；无空格提示 `[图传] 需要在玩家名尾部添加空格`，多张/非图片/超长有对应提示；普通聊天拖拽保持原行为。
 - 私密性：`/img send` 走图床时外链本身公开（仅限制 `HostLookup` 为双方、消息不广播）；严格限制访问用 `/img relay send`，服务端在 `imagetransfer/server/private-index.json` 记录 owner/recipients，只允许双方下载。未做 `/tell`、`/msg`、`/w` 集成和离线 PSK 加密。
+
+## 图传加密（1.5.x）
+
+**仅游戏服图片通道加密**：只加密**客户端 ↔ 游戏服的图片字节**（上传/下载分块、皮肤上传）；图床外链、聊天/CICode/元数据、磁盘文件不加密。外链照常直连，只有走服务端中继/回落时才需解锁。此说明只放在服务端日志、README 和配置注释里，不进玩家聊天栏。
+
+1.5.x 默认开启并使用内置公开默认密钥，进服自动验证免配对。默认密钥随模组分发、公开可见，**仅用于免配对，不是保密密钥**；需要保密请用 `/img server key reset` 换随机密钥，并只告知可信托管玩家。
+
+- **服务端**：`imageCrypto.enabled` 默认开启（旧配置首次加载强制开启一次，之后可手动关闭）；`imageCrypto.key` 缺失/非法时回退内置默认密钥，已有合法自定义密钥保留。reset 换随机密钥；RDS 恢复“开启加密 + 默认密钥”。
+- **客户端**：`client.conf` 的 `imageCryptoKey` 固定为默认密钥（不要更改；误删/改坏会自愈）；自定义密钥走 `/img key`，按服务器记住在 `crypto-keys.json`。
+- **自动验证**：记住的密钥优先，失败后清除并回落默认密钥；默认成功不写入 `crypto-keys.json`、**不弹聊天提示，只写客户端日志**；默认失败/超时静默（reset 后失败仍显示重置提示）。手动/记住密钥成功仍提示 `密钥已验证` / `续传图片中...`；密钥重置时在途流中止，不自动继续。
+- **提示与队列**：未解锁时每张新图提示一次，点击 `[输入密钥]` 预填 `/img key `；解锁前上传/下载排队，解锁后继续。每人队列上限默认 8（不含正在传输，满了静默丢最旧）；续传上传相邻约 2 秒，窗口内手动上传也并入队列。
+- 开启加密后旧客户端只能正常游玩不能图传；`/img relay`、`/img relay send` 同样受保护，`/img send` 图床外链仍公开；旧 ChatImage 兼容中转加密不做。
+
+```text
+/img key <密钥>                 本地命令；成功后按服务器记住
+/img server key list|reset      查看 / 重置随机密钥（权限 4）
+/img server RDS                 恢复默认（开启加密 + 默认密钥，权限 4）
+/img client RDS                 客户端恢复默认并清除记住密钥
+```
 
 ## 命令
 
@@ -235,29 +258,38 @@ config/imagetransfer/
 | `minFreeDiskGB`          | 最小剩余空间(GB) |
 | `textModeTimeoutSeconds` | 文本模式超时(秒) |
 
-### 服务端（原 17 项 + imageHost 运行参数，需要 OP 权限）
+### 服务端（25 项，含 imageHost 运行参数，需要 OP 权限）
 
-| key                          | 显示名                 |
-| ---------------------------- | ---------------------- |
-| `maxImageMB`                 | 单图上限(MB)           |
-| `mediaKbpsTotal`             | 媒体总出口限速(Kbps)   |
-| `mediaKbpsPerViewer`         | 媒体单人限速(Kbps)     |
-| `ttlDays`                    | 图片保存天数           |
-| `maxTotalGB`                 | 磁盘容量上限(GB)       |
-| `maxChunksPerImage`          | 单图分块上限           |
-| `serverToClientKbps`         | 中转单人限速(Kbps)     |
-| `perPlayerTotalKbps`         | 玩家总限速(Kbps)       |
-| `globalKbps`                 | 全服总限速(Kbps)       |
-| `chunkBytes`                 | 分块字节数             |
-| `maxSendsPerMinute`          | 每分钟上传次数         |
-| `concurrentUploadsPerPlayer` | 每人并发上传数         |
-| `skinMaxKB`                  | 皮肤文件上限(KB)       |
-| `skinUploadCooldownSeconds`  | 皮肤上传冷却(秒)       |
-| `skinTokenMinutes`           | 皮肤切换有效期(分钟)   |
-| `skinTtlDays`                | 皮肤保留天数（0=永久） |
-| `skinMaxTotalMB`             | 皮肤总容量上限(MB)     |
+| key                               | 显示名                 |
+| --------------------------------- | ---------------------- |
+| `maxImageMB`                      | 单图上限(MB)           |
+| `mediaKbpsTotal`                  | 媒体总出口限速(Kbps)   |
+| `mediaKbpsPerViewer`              | 媒体单人限速(Kbps)     |
+| `ttlDays`                         | 图片保存天数           |
+| `maxTotalGB`                      | 磁盘容量上限(GB)       |
+| `maxChunksPerImage`               | 单图分块上限           |
+| `serverToClientKbps`              | 中转单人限速(Kbps)     |
+| `perPlayerTotalKbps`              | 玩家总限速(Kbps)       |
+| `globalKbps`                      | 全服总限速(Kbps)       |
+| `chunkBytes`                      | 分块字节数             |
+| `maxSendsPerMinute`               | 每分钟上传次数         |
+| `concurrentUploadsPerPlayer`      | 每人并发上传数         |
+| `skinMaxKB`                       | 皮肤文件上限(KB)       |
+| `skinUploadCooldownSeconds`       | 皮肤上传冷却(秒)       |
+| `skinTokenMinutes`                | 皮肤切换有效期(分钟)   |
+| `skinTtlDays`                     | 皮肤保留天数（0=永久） |
+| `skinMaxTotalMB`                  | 皮肤总容量上限(MB)     |
+| `imageHost.timeoutMs`             | 图床单次超时(毫秒)     |
+| `imageHost.maxAttempts`           | 图床重试次数           |
+| `imageHost.retryBackoffMs`        | 图床重试退避(毫秒)     |
+| `imageHost.publishTimeoutSeconds` | 图床发布等待(秒)       |
+| `imageHost.queueCapacity`         | 图床发布队列容量       |
+| `indexRetentionDays`              | 索引保留天数           |
+| `queueMaxUpload`                  | 每人排队上传上限       |
+| `queueMaxDownload`                | 每人排队下载上限       |
 
 - `client set/list` 由服务端转发给发起者客户端执行，不需要 OP；
+- 客户端 `imageCryptoKey` 是内置默认密钥，不在 `client set/list` 中，也不要手动更改；
 - `cachePath`（客户端）和 `storagePath`（服务端）改动需要重启。
 
 ## 预览与限速
@@ -276,6 +308,8 @@ C2S image_relay:media_fetch(id)                        →  S2C media_meta + med
 C2S image_relay:media_preview(id)                      →  S2C media_meta(preview) + media_data… / missing
 C2S image_relay:skin_upload(name, bytes)                （皮肤单包上传，大小上限 skinMaxKB）
 S2C image_relay:client_reload / client_config_set / client_config_list / client_upload
+S2C image_relay:crypto_hello / crypto_result / key_required / crypto_reset / client_reset_config / queue_limits
+C2S image_relay:crypto_proof
 C2S image_relay:upload_options                          （本次上传 relayOnly / privateSend 标记）
 C2S image_relay:private_image_send(id, shortCode, text) → 仅目标 private_image_notice；仅发送者 private_image_result
 S2C image_relay:host_hello / host_info / host_no_preview；C2S/S2C host_lookup / host_lookup_resp
@@ -299,8 +333,8 @@ libs/ChatImageCode-0.12.2.jar
 ```bash
 ./gradlew buildAll
 # 产物：
-# versions/1.20.5/build/libs/ImageTransfer-1.20.5+1.20.6-fabric-1.4.0-beta.jar
-# versions/1.21/build/libs/ImageTransfer-1.21+1.21.1-fabric-1.4.0-beta.jar
+# versions/1.20.5/build/libs/ImageTransfer-1.20.5+1.20.6-fabric-1.5.9.jar
+# versions/1.21/build/libs/ImageTransfer-1.21+1.21.1-fabric-1.5.9.jar
 ```
 
 工程为多版本结构：共享源码在 `src/main/java`，各 MC 版本的 `build.gradle` 与差异文件（`DropMixin`、`ScreenshotMixin`、`UiBackend`、`IdsBackend`）在 `versions/<mc>/` 下。

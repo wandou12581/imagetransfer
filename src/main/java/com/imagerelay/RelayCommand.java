@@ -135,6 +135,21 @@ public final class RelayCommand {
                     ServerPlayNetworking.send(player, new MediaPayloads.ClientReload());
                     reply(source, "已通知客户端重载 client.conf");
                     return 1;
+                }))
+                .then(Commands.literal("RDS").executes(ctx -> {
+                    var source = ctx.getSource();
+                    var player = source.getPlayer();
+                    if (player == null) {
+                        reply(source, "该命令需要在游戏内执行");
+                        return 0;
+                    }
+                    if (!ServerPlayNetworking.canSend(player, MediaPayloads.ClientResetConfig.TYPE)) {
+                        reply(source, "客户端未安装或版本过旧，无法重置配置");
+                        return 0;
+                    }
+                    ServerPlayNetworking.send(player, new MediaPayloads.ClientResetConfig());
+                    if (ImageRelay.CRYPTO != null) ImageRelay.CRYPTO.lockPlayer(player);
+                    return 1;
                 })));
 
         // ---- 需要权限 2 ----
@@ -167,6 +182,33 @@ public final class RelayCommand {
                 }))
                 .then(Commands.literal("reload").executes(ctx -> {
                     reply(ctx.getSource(), ImageRelay.reloadConfig());
+                    return 1;
+                }))
+                .then(Commands.literal("key").requires(src -> src.hasPermission(4))
+                        .then(Commands.literal("list").executes(ctx -> {
+                            var source = ctx.getSource();
+                            String key = ImageRelay.CRYPTO == null ? "" : ImageRelay.CRYPTO.keyText();
+                            if (key == null || key.isEmpty()) {
+                                source.sendSuccess(() -> ChatPrefix.of().append(Component.literal(
+                                        "服务器未设置图传密钥").withStyle(ChatFormatting.GRAY)), false);
+                            } else {
+                                MutableComponent line = ChatPrefix.of().append(Component.literal(
+                                        "当前服务器图传密钥：").withStyle(ChatFormatting.GRAY))
+                                        .append(Component.literal(key).withStyle(ChatFormatting.YELLOW));
+                                source.sendSuccess(() -> line, false);
+                            }
+                            return 1;
+                        }))
+                        .then(Commands.literal("reset").executes(ctx -> {
+                            String msg = ImageRelay.resetCryptoKey();
+                            ctx.getSource().sendSuccess(() -> ChatPrefix.of().append(Component.literal(msg)
+                                    .withStyle(ChatFormatting.GREEN)), false);
+                            return 1;
+                        })))
+                .then(Commands.literal("RDS").requires(src -> src.hasPermission(4)).executes(ctx -> {
+                    String msg = ImageRelay.resetServerDefaults();
+                    ctx.getSource().sendSuccess(() -> ChatPrefix.of().append(Component.literal(msg)
+                            .withStyle(ChatFormatting.GREEN)), false);
                     return 1;
                 })));
 
@@ -218,7 +260,8 @@ public final class RelayCommand {
         }));
         node.then(Commands.literal("help").executes(ctx -> {
             reply(ctx.getSource(), "用法：/imagetransfer upload <path> | skin list/use | client set/list/reload | "
-                    + "server set/list/reload | status | gc | pin <url> | selftest（简写 /img）");
+                    + "client RDS | key <密钥> | server set/list/reload/key list|reset/RDS | "
+                    + "status | gc | pin <url> | selftest（简写 /img）");
             return 1;
         }));
 

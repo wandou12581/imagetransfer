@@ -64,12 +64,38 @@ public final class SkinPrompt {
             }
             return;
         }
+        if (ClientCrypto.isLocked()) {
+            Path skinFile = p.file();
+            ClientCrypto.queueUpload(() -> uploadSkinFile(skinFile));
+            ClientCrypto.requestKey(true, true);
+            return;
+        }
+        uploadSkinFile(p.file());
+    }
+
+    private static void uploadSkinFile(Path file) {
+        Minecraft mc = Minecraft.getInstance();
         ImageCacheMod.io().submit(() -> {
             try {
-                byte[] bytes = Files.readAllBytes(p.file());
-                String name = p.file().getFileName().toString();
+                byte[] bytes = Files.readAllBytes(file);
+                String name = file.getFileName().toString();
+                if (ClientCrypto.isEnabled()) {
+                    bytes = ClientCrypto.encrypt("S|" + name, bytes);
+                    if (bytes == null) {
+                        mc.execute(() -> {
+                            if (mc.player != null) {
+                                mc.player.displayClientMessage(ChatPrefix.of().append(
+                                        Component.literal("上传失败: 图传密钥已失效，请重新输入密钥")
+                                                .withStyle(ChatFormatting.RED)), false);
+                            }
+                        });
+                        return;
+                    }
+                }
+                final byte[] sendBytes = bytes;
+                final String sendName = name;
                 Minecraft.getInstance().execute(() -> ClientPlayNetworking.send(
-                        new MediaPayloads.SkinUpload(name, bytes)));
+                        new MediaPayloads.SkinUpload(sendName, sendBytes)));
                 mc.execute(() -> {
                     if (mc.player != null) {
                         mc.player.displayClientMessage(ChatPrefix.of().append(

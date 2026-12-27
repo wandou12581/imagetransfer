@@ -2,6 +2,7 @@ package com.imagerelay;
 
 import com.imagerelay.net.MediaPayloads;
 import com.imagerelay.host.ImageHostService;
+import com.imagerelay.crypto.CryptoUtil;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -37,7 +38,9 @@ public class ImageRelay implements ModInitializer {
     public static SkinStore SKINS;
     public static ImageHostService HOST;
     public static PrivateImageService PRIVATE;
+    public static ImageCryptoService CRYPTO;
     static TransferManager TRANSFERS;
+    private static net.minecraft.server.MinecraftServer SERVER;
 
     private static Path configPath;
 
@@ -61,6 +64,10 @@ public class ImageRelay implements ModInitializer {
 
         HOST = new ImageHostService(CONFIG, gameDir);
         PRIVATE = new PrivateImageService(gameDir);
+        CRYPTO = new ImageCryptoService(CONFIG);
+        if (CONFIG.imageCryptoEnabled) {
+            LOGGER.info("[ImageTransfer] 图传加密已启用：仅游戏服图片通道加密（AES-256-GCM；客户端↔服务端图片字节，图床外链、聊天/元数据、磁盘不加密）");
+        }
 
         // ---- 媒体托管（自家协议，和 chatimage:* 不冲突，始终启用）----
         MEDIA = new MediaStore(CONFIG, gameDir);
@@ -106,6 +113,10 @@ public class ImageRelay implements ModInitializer {
             ServerPlayer player = context.player();
             run(player.getServer(), () -> PRIVATE.send(player, payload));
         });
+        ServerPlayNetworking.registerGlobalReceiver(MediaPayloads.CryptoProof.TYPE, (payload, context) -> {
+            ServerPlayer player = context.player();
+            run(player.getServer(), () -> CRYPTO.onProof(player, payload));
+        });
 
         // ---- 旧的 ChatImage 兼容中转：只在没有 chatimage 服务端且开启时注册 ----
         boolean legacy = CONFIG.enabled;
@@ -136,14 +147,17 @@ public class ImageRelay implements ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            SERVER = server;
             HOST.bind(server);
             PRIVATE.bind(server);
+            CRYPTO.bind(server);
             MEDIA.bind(server);
             if (STORE != null) STORE.bind(server, TRANSFERS);
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             HOST.tick();
             MEDIA.tick();
+            if (PRIVATE != null) PRIVATE.tick(System.currentTimeMillis(), CONFIG.indexRetentionDays);
             if (STORE != null) {
                 STORE.tick();
                 TRANSFERS.tick(server);
@@ -155,14 +169,20 @@ public class ImageRelay implements ModInitializer {
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             HOST.onPlayerQuit(handler.player.getUUID());
+            CRYPTO.onQuit(handler.player.getUUID());
             MEDIA.forgetPlayer(handler.player.getUUID());
             if (STORE != null) STORE.onPlayerQuit(handler.player.getUUID());
         });
-        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> HOST.sendHello(handler.player));
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            HOST.sendHello(handler.player);
+            CRYPTO.onJoin(handler.player);
+            sendQueueLimits(handler.player);
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             HOST.shutdown();
             PRIVATE.shutdown();
             if (STORE != null) STORE.shutdown();
+            SERVER = null;
         });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
@@ -210,6 +230,8 @@ public class ImageRelay implements ModInitializer {
             HOST.setConfig(fresh);
             HOST.broadcastHello();
         }
+        if (CRYPTO != null) CRYPTO.reload(fresh);
+        broadcastQueueLimits();
         rememberConfigMtime();
         String extra = fresh.storagePath.equals(oldPath) ? "" : "（storagePath 已改动，需重启生效）";
         return String.format("配置已重载：mediaKbpsTotal %d→%d，perViewer %d→%d，maxImageMB=%d%s",
@@ -245,6 +267,43 @@ public class ImageRelay implements ModInitializer {
         return STORE != null && STORE.pinByUrl(url);
     }
 
+    /** /img server key reset：生成新的 32 字节密钥并写回 server.conf；不改变启用状态。 */
+    public static String resetCryptoKey() {
+        CONFIG.imageCryptoKey = CryptoUtil.generateKey();
+        CONFIG.write(configPath);
+        reloadConfig();
+        LOGGER.info("[ImageTransfer] 服务器图传密钥已重置，旧密钥已失效");
+        return "服务器图传密钥已重置，旧密钥已失效";
+    }
+
+    /** /img server RDS：整个 server.conf 恢复默认（1.5.7 起图传加密开启并使用内置默认密钥）。 */
+    public static String resetServerDefaults() {
+        RelayConfig fresh = new RelayConfig();
+        fresh.imageCryptoDefaultOnMigrated = true;
+        fresh.write(configPath);
+        reloadConfig();
+        LOGGER.info("[ImageTransfer] 服务端配置已恢复默认（图传加密开启，使用内置默认密钥）");
+        return "服务端配置已恢复默认（图传加密开启，使用内置默认密钥）";
+    }
+
+    /** 给新客户端下发服务端管理的排队上限；旧客户端忽略。 */
+    public static void sendQueueLimits(ServerPlayer player) {
+        if (player == null || CONFIG == null) return;
+        try {
+            if (ServerPlayNetworking.canSend(player, MediaPayloads.QueueLimits.TYPE)) {
+                ServerPlayNetworking.send(player,
+                        new MediaPayloads.QueueLimits(CONFIG.queueMaxUpload, CONFIG.queueMaxDownload));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void broadcastQueueLimits() {
+        net.minecraft.server.MinecraftServer srv = SERVER;
+        if (srv == null) return;
+        for (ServerPlayer p : srv.getPlayerList().getPlayers()) sendQueueLimits(p);
+    }
+
     /** 配置项中文名（用于提示与 list）。 */
     public static final java.util.Map<String, String> SERVER_KEY_NAMES = java.util.Map.ofEntries(
             java.util.Map.entry("maxImageMB", "单图上限(MB)"),
@@ -269,7 +328,9 @@ public class ImageRelay implements ModInitializer {
             java.util.Map.entry("imageHost.retryBackoffMs", "图床重试退避(毫秒)"),
             java.util.Map.entry("imageHost.publishTimeoutSeconds", "图床发布等待(秒)"),
             java.util.Map.entry("imageHost.queueCapacity", "图床发布队列容量"),
-            java.util.Map.entry("imageHost.hostIndexRetentionDays", "图床映射保留天数"));
+            java.util.Map.entry("indexRetentionDays", "索引保留天数"),
+            java.util.Map.entry("queueMaxUpload", "每人排队上传上限"),
+            java.util.Map.entry("queueMaxDownload", "每人排队下载上限"));
 
     public static final java.util.Map<String, String> CLIENT_KEY_NAMES = java.util.Map.of(
             "maxTotalGB", "缓存上限(GB)",
@@ -292,7 +353,7 @@ public class ImageRelay implements ModInitializer {
             "skinTtlDays", "skinMaxTotalMB",
             "imageHost.timeoutMs", "imageHost.maxAttempts", "imageHost.retryBackoffMs",
             "imageHost.publishTimeoutSeconds", "imageHost.queueCapacity",
-            "imageHost.hostIndexRetentionDays");
+            "indexRetentionDays", "queueMaxUpload", "queueMaxDownload");
 
     /** 修改一个服务端配置并立即生效（写盘 + 重新加载 + 下发调度器）。 */
     public static String setConfigValue(String key, int value) {
@@ -321,7 +382,9 @@ public class ImageRelay implements ModInitializer {
             case "imageHost.retryBackoffMs" -> { old = c.imageHostRetryBackoffMs; c.imageHostRetryBackoffMs = value; }
             case "imageHost.publishTimeoutSeconds" -> { old = c.imageHostPublishTimeoutSeconds; c.imageHostPublishTimeoutSeconds = value; }
             case "imageHost.queueCapacity" -> { old = c.imageHostQueueCapacity; c.imageHostQueueCapacity = value; }
-            case "imageHost.hostIndexRetentionDays" -> { old = c.imageHostHostIndexRetentionDays; c.imageHostHostIndexRetentionDays = value; }
+            case "indexRetentionDays" -> { old = c.indexRetentionDays; c.indexRetentionDays = value; }
+            case "queueMaxUpload" -> { old = c.queueMaxUpload; c.queueMaxUpload = value; }
+            case "queueMaxDownload" -> { old = c.queueMaxDownload; c.queueMaxDownload = value; }
             default -> {
                 return "未知配置项：" + key;
             }
@@ -362,7 +425,9 @@ public class ImageRelay implements ModInitializer {
             case "imageHost.retryBackoffMs" -> c.imageHostRetryBackoffMs;
             case "imageHost.publishTimeoutSeconds" -> c.imageHostPublishTimeoutSeconds;
             case "imageHost.queueCapacity" -> c.imageHostQueueCapacity;
-            case "imageHost.hostIndexRetentionDays" -> c.imageHostHostIndexRetentionDays;
+            case "indexRetentionDays" -> c.indexRetentionDays;
+            case "queueMaxUpload" -> c.queueMaxUpload;
+            case "queueMaxDownload" -> c.queueMaxDownload;
             default -> -1;
         };
     }
@@ -378,7 +443,27 @@ public class ImageRelay implements ModInitializer {
 
     /** 收到客户端上传的皮肤：校验落盘，然后只给上传者发一条带切换按钮的消息。 */
     private static void onSkinUpload(ServerPlayer player, MediaPayloads.SkinUpload payload) {
-        String error = SKINS.save(player, payload.name(), payload.data());
+        if (CRYPTO != null) {
+            if (CRYPTO.isLocked(player)) {
+                if (!CRYPTO.sendKeyRequired(player, "skin")) {
+                    player.sendSystemMessage(ChatPrefix.of().append(net.minecraft.network.chat.Component
+                            .literal("服务器已启用图传加密，请联系管理员更新相关插件")
+                            .withStyle(net.minecraft.ChatFormatting.YELLOW)));
+                }
+                return;
+            }
+        }
+        byte[] plain = payload.data();
+        if (CRYPTO != null && CRYPTO.enabled()) {
+            plain = CRYPTO.decryptFrom(player, "S|" + payload.name(), payload.data());
+            if (plain == null) {
+                player.sendSystemMessage(ChatPrefix.of().append(net.minecraft.network.chat.Component
+                        .literal("上传失败: 图传密钥已失效，请重新输入密钥")
+                        .withStyle(net.minecraft.ChatFormatting.RED)));
+                return;
+            }
+        }
+        String error = SKINS.save(player, payload.name(), plain);
         if (error != null) {
             player.sendSystemMessage(ChatPrefix.of().append(
                     net.minecraft.network.chat.Component.literal(error)

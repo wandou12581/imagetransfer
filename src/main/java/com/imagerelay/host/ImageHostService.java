@@ -232,7 +232,7 @@ public final class ImageHostService {
         for (PendingHost ph : timedOut) sendRelay(ph, "preview_timeout");
         if (++tickCounter % 1200 == 0) {
             RelayConfig c = cfg;
-            if (c != null) index.prune(now, c.imageHostHostIndexRetentionDays);
+            if (c != null) index.prune(now, c.indexRetentionDays);
         }
     }
 
