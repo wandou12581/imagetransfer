@@ -2,7 +2,7 @@ plugins {
     id 'net.fabricmc.fabric-loom-remap' version "1.17.19"
 }
 
-version = '1.5.9'
+version = '1.5.10'
 base {
     archivesName = 'ImageTransfer-1.20.5+1.20.6-fabric'
 }

@@ -23,7 +23,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.List;
 import javax.net.ssl.SSLHandshakeException;
 
@@ -97,6 +96,11 @@ public final class HostHttp {
                 || error.startsWith("dns_failed") || error.startsWith("tls_failed")
                 || error.startsWith("http_408") || error.startsWith("http_429")
                 || error.startsWith("http_503");
+    }
+
+    /** 供 RelayConfig 复用的 imageHost.mcpArgs 校验（空串表示合法）。 */
+    public static String mcpArgsProblem(String template) {
+        return McpArgs.problem(template);
     }
 
     private static HttpClient buildClient(RelayConfig cfg) {
@@ -229,15 +233,8 @@ public final class HostHttp {
     private static Result uploadMcp(HttpClient client, RelayConfig cfg, Path file, String filename, byte[] bytes,
                                    int timeoutMs)
             throws Exception {
-        JsonObject args = new JsonObject();
-        args.addProperty("imageBase64", Base64.getEncoder().encodeToString(bytes));
-        args.addProperty("filename", filename);
-        if (cfg.imageHostMcpFormat != null && !cfg.imageHostMcpFormat.isBlank()) {
-            args.addProperty("format", cfg.imageHostMcpFormat.trim());
-        }
-        if (cfg.imageHostDirectoryPath != null && !cfg.imageHostDirectoryPath.isBlank()) {
-            args.addProperty("directoryPath", cfg.imageHostDirectoryPath.trim());
-        }
+        JsonObject args = McpArgs.build(cfg.imageHostMcpArgs, filename, bytes,
+                cfg.imageHostMcpFormat, cfg.imageHostDirectoryPath);
         JsonObject params = new JsonObject();
         params.addProperty("name", cfg.imageHostMcpTool);
         params.add("arguments", args);
@@ -278,27 +275,76 @@ public final class HostHttp {
         if (path.isEmpty()) path = "result.structuredContent.url";
         String url = stringAt(root, path);
         if (!isHttpUrl(url)) {
-            // MCP 兼容：result.content[0].text 里可能是一段 JSON 字符串
-            String text = stringAt(root, "result.content[0].text");
-            if (text != null && !text.isBlank()) {
-                try {
-                    JsonElement inner = JsonParser.parseString(text);
-                    url = stringAt(inner, "url");
-                } catch (Exception ignored) {
-                }
-            }
+            // MCP 兼容：result.content[].text 可能是纯 URL、JSON 字符串或 JSON 对象
+            url = mcpContentUrl(root, cfg.imageHostMcpTextUrlPath);
         }
         if (isHttpUrl(url)) return Result.ok(url);
         String reason = "mcp_url_missing: 路径 " + snippet(path) + " 未取到 http(s) URL";
-        String hint = firstText(root, "result.content[0].text", "error.message", "error");
+        String hint = mcpContentHint(root);
         if (!hint.isBlank()) reason += "；响应消息：" + snippet(hint);
         return Result.fail(reason);
+    }
+
+    private static String mcpContentUrl(JsonElement root, String textPath) {
+        JsonElement result = at(root, "result");
+        if (result == null || !result.isJsonObject()) return null;
+        JsonElement content = result.getAsJsonObject().get("content");
+        if (content == null || !content.isJsonArray()) return null;
+        for (JsonElement item : content.getAsJsonArray()) {
+            if (item == null || !item.isJsonObject()) continue;
+            JsonElement text = item.getAsJsonObject().get("text");
+            if (text == null || !text.isJsonPrimitive() || !text.getAsJsonPrimitive().isString()) continue;
+            String url = urlFromMcpText(text.getAsString(), textPath);
+            if (url != null) return url;
+        }
+        return null;
+    }
+
+    private static String urlFromMcpText(String text, String textPath) {
+        if (text == null) return null;
+        String s = text.trim();
+        if (s.isEmpty()) return null;
+        String direct = plainTextUrl(s);
+        if (direct != null) return direct;
+        try {
+            JsonElement inner = JsonParser.parseString(s);
+            if (inner.isJsonPrimitive() && inner.getAsJsonPrimitive().isString()) {
+                String u = inner.getAsString().trim();
+                return isHttpUrl(u) ? u : null;
+            }
+            if (inner.isJsonObject()) {
+                String p = textPath == null || textPath.isBlank() ? "url" : textPath.trim();
+                String u = stringAt(inner, p);
+                return isHttpUrl(u) ? u : null;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String mcpContentHint(JsonElement root) {
+        JsonElement result = at(root, "result");
+        if (result != null && result.isJsonObject()) {
+            JsonElement content = result.getAsJsonObject().get("content");
+            if (content != null && content.isJsonArray()) {
+                for (JsonElement item : content.getAsJsonArray()) {
+                    if (item == null || !item.isJsonObject()) continue;
+                    JsonElement text = item.getAsJsonObject().get("text");
+                    if (text != null && text.isJsonPrimitive() && text.getAsJsonPrimitive().isString()
+                            && !text.getAsString().isBlank()) {
+                        return text.getAsString();
+                    }
+                }
+            }
+        }
+        return firstText(root, "result.error.message", "error.message", "error");
     }
 
     private static void addAuthHeaders(HttpRequest.Builder rb, RelayConfig cfg) {
         String tpl = RelayConfig.unwrapListBrackets(cfg.imageHostAuthHeader);
         if (tpl == null) tpl = "";
-        if (tpl.isEmpty() && cfg.imageHostIsMcp()) {
+        if (tpl.isEmpty() && cfg.imageHostIsMcp()
+                && cfg.imageHostApiKey != null && !cfg.imageHostApiKey.isBlank()) {
             tpl = "Authorization: Bearer {apiKey}";
         }
         if (tpl.isEmpty()) return;
@@ -316,13 +362,7 @@ public final class HostHttp {
     }
 
     private static String mimeOf(String filename) {
-        String lower = filename == null ? "" : filename.toLowerCase(java.util.Locale.ROOT);
-        if (lower.endsWith(".png")) return "image/png";
-        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-        if (lower.endsWith(".gif")) return "image/gif";
-        if (lower.endsWith(".webp")) return "image/webp";
-        if (lower.endsWith(".bmp")) return "image/bmp";
-        return "application/octet-stream";
+        return McpArgs.mimeOf(filename);
     }
 
     private static JsonElement parse(String body) {

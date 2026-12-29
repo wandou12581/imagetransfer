@@ -1,4 +1,4 @@
-# 更新记录（0.3.0 → 1.5.9）
+# 更新记录（0.3.0 → 1.5.10）
 
 > 说明：标 **⚠️ 协议** 的版本新增/修改了自定义网络包，服务端与客户端必须同版本。
 
@@ -179,6 +179,13 @@
 - [下载原图] 恢复悬浮提示，relay/host 两种消息均显示 原图较大，下载会缓慢；
 - 缺空格拖拽提示改为 [图传] 需要在玩家名尾部添加空格；
 - 图床复用已有外链、预览发布成功、无预览仅发布原图成功均补 INFO 日志，避免复用缓存时误以为“没有上传图床”。
+
+## 1.5.10
+
+- **MCP 图床参数可配置**：`server.conf` 新增 `imageHost.mcpArgs`（JSON 对象模板，占位 `{base64}` / `{dataUrl}` / `{filename}` / `{mime}`；`expire`、`style`、`format` 等静态参数直接写在模板里）。`mcpArgs` 非空时完全替代旧的固定参数（`imageBase64` / `filename` / `format` / `directoryPath`），为空时保持旧行为；新增 `imageHost.mcpTextUrlPath`（默认 `url`）从 `result.content[].text` 的 JSON 取 URL，纯文本 `http(s)` URL 与 JSON 字符串 URL 也可识别。
+- **MCP 认证放宽**：`imageHost.apiKey` 在 MCP 模式下不再必填；`authHeader` 为空且 `apiKey` 为空时不发送认证头，使用默认 Bearer 或 `authHeader` 中的 `{apiKey}`/`{apiSecret}` 时才要求 `apiKey`。
+- **MCP 校验**：`mcpArgs` 非合法 JSON 对象、含未知占位符或缺少 `{base64}`/`{dataUrl}` 时视为图床配置不完整并回落中继；`mcpTool`、`mcpFormat`、`directoryPath` 继续兼容。
+- 新增单元测试 `McpArgsTest` / `HostHttpMcpTest`（模板渲染与转义、旧参数兼容、匿名/默认 Bearer、JSON/纯文本/自定义路径 URL、错误与配置校验）。
 
 ## 1.5.9
 

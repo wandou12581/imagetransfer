@@ -1,5 +1,7 @@
 package com.imagerelay;
 
+import com.imagerelay.host.HostHttp;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -89,6 +91,10 @@ public final class RelayConfig {
     public String imageHostResponseFormat = "json";
     public String imageHostMcpTool = "upload_image";
     public String imageHostMcpFormat = "original";
+    /** MCP tools/call 的 arguments JSON 模板；空 = 旧规则（imageBase64/filename/format/directoryPath）。 */
+    public String imageHostMcpArgs = "";
+    /** result.content[0].text 是 JSON 文本时取 URL 的字段路径。 */
+    public String imageHostMcpTextUrlPath = "url";
     public int imageHostTimeoutMs = 15000;
     public int imageHostMaxAttempts = 3;
     public int imageHostRetryBackoffMs = 1000;
@@ -178,8 +184,14 @@ public final class RelayConfig {
         if (unwrapListBrackets(imageHostAuthHeader) == null) {
             return "imageHost.authHeader 外层 [ ] 不配对";
         }
-        if (imageHostIsMcp() && (imageHostApiKey == null || imageHostApiKey.isBlank())) {
-            return "缺少 imageHost.apiKey";
+        if (imageHostIsMcp()) {
+            String mcpArgsProblem = HostHttp.mcpArgsProblem(imageHostMcpArgs);
+            if (!mcpArgsProblem.isEmpty()) return mcpArgsProblem;
+            String auth = unwrapListBrackets(imageHostAuthHeader);
+            boolean needsKey = auth != null && (auth.contains("{apiKey}") || auth.contains("{apiSecret}"));
+            if (needsKey && (imageHostApiKey == null || imageHostApiKey.isBlank())) {
+                return "缺少 imageHost.apiKey";
+            }
         }
         if (!imageHostIsMcp()) {
             boolean textFormat = !"json".equalsIgnoreCase(imageHostResponseFormat);
@@ -300,6 +312,8 @@ public final class RelayConfig {
                     case "imageHost.responseFormat" -> imageHostResponseFormat = v;
                     case "imageHost.mcpTool" -> imageHostMcpTool = v;
                     case "imageHost.mcpFormat" -> imageHostMcpFormat = v;
+                    case "imageHost.mcpArgs" -> imageHostMcpArgs = v;
+                    case "imageHost.mcpTextUrlPath" -> imageHostMcpTextUrlPath = v;
                     case "imageHost.timeoutMs" -> imageHostTimeoutMs = integer(v, imageHostTimeoutMs);
                     case "imageHost.maxAttempts" -> imageHostMaxAttempts = integer(v, imageHostMaxAttempts);
                     case "imageHost.retryBackoffMs" -> imageHostRetryBackoffMs = integer(v, imageHostRetryBackoffMs);
@@ -363,6 +377,12 @@ public final class RelayConfig {
         }
         if (imageHostMcpTool == null || imageHostMcpTool.isBlank()) imageHostMcpTool = "upload_image";
         if (imageHostMcpFormat == null) imageHostMcpFormat = "original";
+        imageHostMcpArgs = imageHostMcpArgs == null ? "" : imageHostMcpArgs.trim();
+        if (imageHostMcpTextUrlPath == null || imageHostMcpTextUrlPath.isBlank()) {
+            imageHostMcpTextUrlPath = "url";
+        } else {
+            imageHostMcpTextUrlPath = imageHostMcpTextUrlPath.trim();
+        }
         imageHostTimeoutMs = clamp(imageHostTimeoutMs, 1000, 120000);
         imageHostMaxAttempts = clamp(imageHostMaxAttempts, 1, 10);
         imageHostRetryBackoffMs = clamp(imageHostRetryBackoffMs, 0, 60000);
@@ -533,9 +553,15 @@ public final class RelayConfig {
         sb.append("# 仅 multipart 生效；括号不配对或格式错误会使图床配置失效并回退本地中继\n");
         sb.append("imageHost.formFields = ").append(writeListBrackets(imageHostFormFields)).append('\n');
         sb.append("\n# ---------- MCP 专用（requestType = mcp 时使用；multipart 模式忽略）----------\n");
-        sb.append("# 工具名（保持默认即可）；默认 upload_image\n");
+        sb.append("# 工具名；默认 upload_image\n");
         sb.append("imageHost.mcpTool = ").append(imageHostMcpTool).append('\n');
-        sb.append("# format 参数；默认 original；留空则不传\n");
+        sb.append("# 工具参数 JSON 模板；默认空（按旧规则 imageBase64/filename/format/directoryPath 组装）\n");
+        sb.append("# 非空时整个替代旧参数；占位 {base64} {dataUrl} {filename} {mime}，其余字段按 JSON 原样发送\n");
+        sb.append("# 示例：{\"data\":\"{base64}\",\"filename\":\"{filename}\",\"expire\":\"72h\"}\n");
+        sb.append("imageHost.mcpArgs = ").append(imageHostMcpArgs).append('\n');
+        sb.append("# result.content[0].text 是 JSON 文本时取 URL 的字段路径；默认 url；纯文本 URL 直接接受\n");
+        sb.append("imageHost.mcpTextUrlPath = ").append(imageHostMcpTextUrlPath).append('\n');
+        sb.append("# 以下两项仅在 mcpArgs 为空时生效；format 默认 original；留空则不传\n");
         sb.append("imageHost.mcpFormat = ").append(imageHostMcpFormat).append('\n');
         sb.append("# 目标目录；默认空 = 服务端默认\n");
         sb.append("imageHost.directoryPath = ").append(imageHostDirectoryPath).append('\n');
